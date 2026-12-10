@@ -71,6 +71,8 @@ Find searches the current leaf path by default. Text queries rank with BM25. A p
 
 Callers get copies. Mutating a payload that Get or Find handed back does not touch the stored cell.
 
+Calls on a DB run on the caller's goroutine and are not safe for concurrent use. If your program is concurrent, serialize access to a DB yourself or confine each DB to one goroutine, including Close. The writer lock still keeps a second process from opening the same directory.
+
 ## API
 
 - Open and OpenMemory construct a DB.

@@ -124,7 +124,7 @@ func TestAppendAcknowledgesOnlyAfterDurableWrite_FR016(t *testing.T) {
 	db := openDurableDBForTest(t, storeDir, nil)
 	defer db.Close()
 	ref := appendKVSetCell(t, db, `{"k":"durable","v":1}`)
-	activeBytes, err := os.ReadFile(activeSegmentPathForTest(storeDir, 0))
+	activeBytes, err := os.ReadFile(buildActiveSegmentPathForTest(storeDir, 0))
 	if err != nil {
 		t.Fatalf("read active segment: %v", err)
 	}
@@ -149,7 +149,7 @@ func TestLoadDiscardsTornTail_FR027(t *testing.T) {
 	if err := db.Close(); err != nil {
 		t.Fatalf("Close: %v", err)
 	}
-	activePath := activeSegmentPathForTest(storeDir, 0)
+	activePath := buildActiveSegmentPathForTest(storeDir, 0)
 	appendRawBytesForTest(t, activePath, []byte(`{"id":"torn`))
 	reopenedDB := openDurableDBForTest(t, storeDir, nil)
 	defer reopenedDB.Close()
@@ -173,7 +173,7 @@ func TestLoadDropsUnmarkedBatchTail_FR027(t *testing.T) {
 	if err := db.Close(); err != nil {
 		t.Fatalf("Close: %v", err)
 	}
-	appendRawBytesForTest(t, activeSegmentPathForTest(storeDir, 0), unmarkedLine)
+	appendRawBytesForTest(t, buildActiveSegmentPathForTest(storeDir, 0), unmarkedLine)
 	reopenedDB := openDurableDBForTest(t, storeDir, nil)
 	defer reopenedDB.Close()
 	if _, exists := reopenedDB.byID[unmarkedCell.ID]; exists {
@@ -186,7 +186,7 @@ func TestLoadDropsUnmarkedBatchTail_FR027(t *testing.T) {
 
 func buildStagedCellForTest(t *testing.T, parentRef Ref, seq int64, payload string) *Cell {
 	t.Helper()
-	cellID, err := mintCellID()
+	cellID, err := generateCellID()
 	if err != nil {
 		t.Fatalf("mint cell id: %v", err)
 	}
@@ -200,4 +200,16 @@ func buildStagedCellForTest(t *testing.T, parentRef Ref, seq int64, payload stri
 	}
 	cell.ContentHash = ComputeCellHash(cell)
 	return cell
+}
+
+func splitNonEmptyLines(rawBytes []byte) [][]byte {
+	var lines [][]byte
+	for _, line := range splitRawLines(rawBytes) {
+		trimmed := bytes.TrimSpace(line)
+		if len(trimmed) == 0 {
+			continue
+		}
+		lines = append(lines, trimmed)
+	}
+	return lines
 }

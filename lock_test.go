@@ -25,7 +25,7 @@ func TestOpenAfterCloseSucceeds_FR030(t *testing.T) {
 	defer reopenedDB.Close()
 }
 
-func activeSegmentPathForTest(storeDir string, seqLo int64) string {
+func buildActiveSegmentPathForTest(storeDir string, seqLo int64) string {
 	return filepath.Join(storeDir, "active", formatSegmentFileName(seqLo))
 }
 

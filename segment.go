@@ -40,18 +40,26 @@ type commitMarker struct {
 
 // SealActiveSegment seals the unsealed cells into one segment and writes its trailer line. A memory DB records the segment boundary without writing files. SealActiveSegment returns nil when no cell is unsealed.
 func (db *DB) SealActiveSegment() error {
-	db.mu.Lock()
-	defer db.mu.Unlock()
 	if err := requireOpenDB(db); err != nil {
 		return err
 	}
+	err := sealActiveSegmentLocked(db)
+	if err != nil {
+		db.sealErr = err
+		return err
+	}
 	db.sealErr = nil
-	return sealActiveSegment(db)
+	return nil
 }
 
-func sealActiveSegment(db *DB) error {
+func sealActiveSegmentLocked(db *DB) error {
 	sealedCells := collectSealCells(db)
 	if len(sealedCells) == 0 {
+		if db.durable && db.activeFile == nil {
+			if err := openActiveFile(db); err != nil {
+				return err
+			}
+		}
 		return nil
 	}
 	seqLo := sealedCells[0].Seq
@@ -59,18 +67,25 @@ func sealActiveSegment(db *DB) error {
 	segmentName := formatSegmentFileName(seqLo)
 	var root string
 	if db.durable {
-		var err error
-		root, err = writeSealedSegment(db, segmentName, sealedCells, seqLo, seqHi)
-		if err != nil {
-			return err
+		if db.sealedSegments[segmentName] {
+			root = db.prevSeal
+		} else {
+			var err error
+			root, err = writeSealedSegment(db, segmentName, sealedCells, seqLo, seqHi)
+			if err != nil {
+				return err
+			}
+			db.prevSeal = root
 		}
-		if err := rotateActiveSegmentFile(db); err != nil {
+		if err := replaceActiveSegmentFile(db); err != nil {
+			if db.activeFile == nil {
+				openActiveFile(db)
+			}
 			return err
 		}
 	} else {
 		db.activeStartSeq = db.nextSeq
 	}
-	db.prevSeal = root
 	db.activeBytes = 0
 	return nil
 }
@@ -124,7 +139,7 @@ func writeSealedSegment(db *DB, segmentName string, sealedCells []*Cell, seqLo i
 			segmentFile.Close()
 			return "", fmt.Errorf("write sealed segment: %w", err)
 		}
-		digests = append(digests, hashLeafLine(line))
+		digests = append(digests, hashSealedCellLine(line))
 		totalBytes += int64(len(line))
 	}
 	root := combineLeafDigests(digests)
@@ -165,18 +180,22 @@ func writeSealedSegment(db *DB, segmentName string, sealedCells []*Cell, seqLo i
 	if err := appendManifestEdit(db, edit); err != nil {
 		return "", err
 	}
+	db.sealedSegments[segmentName] = true
 	return root, nil
 }
 
-func rotateActiveSegmentFile(db *DB) error {
+func replaceActiveSegmentFile(db *DB) error {
 	previousPath := filepath.Join(db.dir, "active", formatSegmentFileName(db.activeStartSeq))
 	if db.activeFile != nil {
 		if err := db.activeFile.Close(); err != nil {
+			db.activeFile = nil
+			openActiveFile(db)
 			return fmt.Errorf("close sealed active segment: %w", err)
 		}
 		db.activeFile = nil
 	}
 	if err := os.Remove(previousPath); err != nil && !os.IsNotExist(err) {
+		openActiveFile(db)
 		return fmt.Errorf("remove sealed active segment: %w", err)
 	}
 	db.activeStartSeq = db.nextSeq
@@ -212,14 +231,6 @@ func marshalCellLineBytes(cell *Cell) ([]byte, error) {
 	return line, nil
 }
 
-func computeSegmentRoot(lines [][]byte) string {
-	digests := make([][32]byte, 0, len(lines))
-	for _, line := range lines {
-		digests = append(digests, hashLeafLine(line))
-	}
-	return combineLeafDigests(digests)
-}
-
 func combineLeafDigests(digests [][32]byte) string {
 	if len(digests) == 0 {
 		emptyHash := sha256.Sum256(nil)
@@ -239,7 +250,7 @@ func combineLeafDigests(digests [][32]byte) string {
 	return hex.EncodeToString(digests[0][:])
 }
 
-func hashLeafLine(line []byte) [32]byte {
+func hashSealedCellLine(line []byte) [32]byte {
 	hashState := sha256.New()
 	hashState.Write([]byte("dsess-leaf-v1\x00"))
 	hashState.Write(line)
@@ -267,6 +278,19 @@ func appendManifestEdit(db *DB, edit manifestEdit) error {
 		return fmt.Errorf("marshal manifest edit: %w", err)
 	}
 	manifestPath := filepath.Join(db.dir, "MANIFEST-000001.jsonl")
+	if existingBytes, readErr := os.ReadFile(manifestPath); readErr == nil {
+		_, committedBytes, parseErr := parseManifestEdits(existingBytes)
+		if parseErr != nil {
+			return parseErr
+		}
+		if committedBytes < int64(len(existingBytes)) {
+			if err := truncateFileSync(manifestPath, committedBytes); err != nil {
+				return err
+			}
+		}
+	} else if !os.IsNotExist(readErr) {
+		return fmt.Errorf("read manifest: %w", readErr)
+	}
 	manifestFile, err := os.OpenFile(manifestPath, os.O_CREATE|os.O_WRONLY|os.O_APPEND, 0o600)
 	if err != nil {
 		return fmt.Errorf("open manifest: %w", err)

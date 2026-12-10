@@ -82,6 +82,31 @@ func TestShouldRejectEmptyBatch_FR015(t *testing.T) {
 	}
 }
 
+func TestShouldIgnoreVerifierMutationOfCandidateCell_FR010(t *testing.T) {
+	db, err := OpenMemory(nil)
+	if err != nil {
+		t.Fatalf("OpenMemory: %v", err)
+	}
+	defer db.Close()
+	if err := db.RegisterKind("mutating", func(cell *Cell) error {
+		cell.Payload[0] = 'X'
+		return nil
+	}); err != nil {
+		t.Fatalf("RegisterKind: %v", err)
+	}
+	ref, err := db.Append("mutating", json.RawMessage(`{"x":1}`))
+	if err != nil {
+		t.Fatalf("Append mutating kind: %v", err)
+	}
+	storedCell := db.byID[string(ref)]
+	if storedCell == nil {
+		t.Fatalf("stored cell %s missing", ref)
+	}
+	if string(storedCell.Payload) != `{"x":1}` {
+		t.Fatalf("stored payload = %s, want original literal", storedCell.Payload)
+	}
+}
+
 func TestShouldBlockAppendsAfterSealFailure_FR006(t *testing.T) {
 	db, err := OpenMemory(nil)
 	if err != nil {

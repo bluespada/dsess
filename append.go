@@ -28,8 +28,6 @@ func (db *DB) Append(kind string, payload json.RawMessage) (Ref, error) {
 
 // AppendBatch appends inputs as a consecutive chain under the current leaf and returns the new refs in input order. The leaf advances to the last appended cell. AppendBatch returns an error and indexes no cell for an empty batch, an unregistered kind, an unresolved or duplicate dep, an already consumed consumes ref, a verifier rejection, a closed DB, or a durable write failure. A sealing failure after a durable commit returns the refs with a non-nil error.
 func (db *DB) AppendBatch(inputs []CellInput) ([]Ref, error) {
-	db.mu.Lock()
-	defer db.mu.Unlock()
 	if err := requireOpenDB(db); err != nil {
 		return nil, err
 	}
@@ -49,7 +47,8 @@ func (db *DB) AppendBatch(inputs []CellInput) ([]Ref, error) {
 	if err := runKindVerifiers(db, candidateCells); err != nil {
 		return nil, err
 	}
-	return commitAndIndexCells(db, candidateCells)
+	refs, _, err := commitAndIndexCells(db, candidateCells)
+	return refs, err
 }
 
 func buildCandidateCells(db *DB, inputs []CellInput) ([]*Cell, error) {
@@ -57,7 +56,7 @@ func buildCandidateCells(db *DB, inputs []CellInput) ([]*Cell, error) {
 	stagedIDs := make(map[string]bool, len(inputs))
 	parentID := db.leaf
 	for index, input := range inputs {
-		cellID, err := mintUniqueCellID(db, stagedIDs)
+		cellID, err := generateUniqueCellID(db, stagedIDs)
 		if err != nil {
 			return nil, err
 		}
@@ -89,17 +88,17 @@ func runKindVerifiers(db *DB, candidateCells []*Cell) error {
 		if verifyFunc == nil {
 			continue
 		}
-		if err := verifyFunc(candidateCell); err != nil {
+		if err := verifyFunc(cloneCell(candidateCell)); err != nil {
 			return fmt.Errorf("verify kind %q: %w", candidateCell.Kind, err)
 		}
 	}
 	return nil
 }
 
-func commitAndIndexCells(db *DB, candidateCells []*Cell) ([]Ref, error) {
+func commitAndIndexCells(db *DB, candidateCells []*Cell) ([]Ref, bool, error) {
 	writtenBytes, err := commitCandidateCells(db, candidateCells)
 	if err != nil {
-		return nil, err
+		return nil, false, err
 	}
 	refs := make([]Ref, 0, len(candidateCells))
 	for _, candidateCell := range candidateCells {
@@ -110,9 +109,9 @@ func commitAndIndexCells(db *DB, candidateCells []*Cell) ([]Ref, error) {
 	db.activeBytes += writtenBytes
 	if err := sealActiveSegmentIfNeeded(db); err != nil {
 		db.sealErr = err
-		return refs, err
+		return refs, true, err
 	}
-	return refs, nil
+	return refs, true, nil
 }
 
 func commitCandidateCells(db *DB, candidateCells []*Cell) (int64, error) {
@@ -170,12 +169,12 @@ func sealActiveSegmentIfNeeded(db *DB) error {
 	if activeCells < int64(db.sealCells) && db.activeBytes < db.sealBytes {
 		return nil
 	}
-	return sealActiveSegment(db)
+	return sealActiveSegmentLocked(db)
 }
 
-func mintUniqueCellID(db *DB, stagedIDs map[string]bool) (string, error) {
+func generateUniqueCellID(db *DB, stagedIDs map[string]bool) (string, error) {
 	for {
-		cellID, err := mintCellID()
+		cellID, err := generateCellID()
 		if err != nil {
 			return "", err
 		}
@@ -209,13 +208,13 @@ func validateCandidateBatch(db *DB, candidateCells []*Cell) error {
 				return fmt.Errorf("dep %q is duplicated in the batch", depID)
 			}
 			stagedDeps[depID] = true
-			if !cellExistsForBatch(db, depID, stagedIDs) {
+			if !lookupCellInCandidateBatch(db, depID, stagedIDs) {
 				return fmt.Errorf("dep %q does not resolve to an existing cell", depID)
 			}
 		}
 		for _, consumedRef := range candidateCell.Consumes {
 			consumedID := string(consumedRef)
-			if !cellExistsForBatch(db, consumedID, stagedIDs) {
+			if !lookupCellInCandidateBatch(db, consumedID, stagedIDs) {
 				return fmt.Errorf("consumes ref %q does not resolve to an existing cell", consumedID)
 			}
 			if db.consumed[consumedID] || stagedConsumes[consumedID] {
@@ -228,7 +227,7 @@ func validateCandidateBatch(db *DB, candidateCells []*Cell) error {
 	return nil
 }
 
-func cellExistsForBatch(db *DB, cellID string, stagedIDs map[string]bool) bool {
+func lookupCellInCandidateBatch(db *DB, cellID string, stagedIDs map[string]bool) bool {
 	if stagedIDs[cellID] {
 		return true
 	}

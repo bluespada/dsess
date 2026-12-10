@@ -74,6 +74,31 @@ func TestShouldIsolateReturnedPayloadMutation_FR010(t *testing.T) {
 	}
 }
 
+func TestShouldSkipMalformedKVCellWhenIterating_FR025(t *testing.T) {
+	db, err := OpenMemory(nil)
+	if err != nil {
+		t.Fatalf("OpenMemory: %v", err)
+	}
+	defer db.Close()
+	if _, err := db.Append(kvSetKind, json.RawMessage(`[1,2]`)); err != nil {
+		t.Fatalf("Append malformed kv cell: %v", err)
+	}
+	if _, err := db.Set("good", json.RawMessage(`"v"`)); err != nil {
+		t.Fatalf("Set good: %v", err)
+	}
+	cells, err := db.Iter(IterOptions{})
+	if err != nil {
+		t.Fatalf("Iter: %v", err)
+	}
+	if len(cells) != 1 {
+		t.Fatalf("Iter count = %d, want 1 skipping malformed cell", len(cells))
+	}
+	key, err := readKVCellKey(db, cells[0])
+	if err != nil || key != "good" {
+		t.Fatalf("iterated key = %q, %v, want good", key, err)
+	}
+}
+
 func TestShouldRejectEmptyKeyWhenDeleting_FR019(t *testing.T) {
 	db, err := OpenMemory(nil)
 	if err != nil {

@@ -2,7 +2,6 @@ package dsess
 
 import (
 	"encoding/json"
-	"sync"
 	"testing"
 )
 
@@ -99,41 +98,6 @@ func TestShouldRewindToGenesisCell_FR020(t *testing.T) {
 	_, ok, err := db.Get("k")
 	if err != nil || ok {
 		t.Fatalf("Get k at genesis = %v, %v, want absent", ok, err)
-	}
-}
-
-func TestShouldHandleConcurrentSetsWhenKeysDiffer_FR002(t *testing.T) {
-	db, err := OpenMemory(nil)
-	if err != nil {
-		t.Fatalf("OpenMemory: %v", err)
-	}
-	defer db.Close()
-	var waitGroup sync.WaitGroup
-	waitGroup.Add(3)
-	go func() {
-		defer waitGroup.Done()
-		db.Set("alpha", json.RawMessage(`"a"`))
-	}()
-	go func() {
-		defer waitGroup.Done()
-		db.Set("beta", json.RawMessage(`"b"`))
-	}()
-	go func() {
-		defer waitGroup.Done()
-		db.Set("gamma", json.RawMessage(`"g"`))
-	}()
-	waitGroup.Wait()
-	alphaValue, alphaOK, alphaErr := db.Get("alpha")
-	if alphaErr != nil || !alphaOK || string(alphaValue) != `"a"` {
-		t.Fatalf("Get alpha = %s, %v, %v", alphaValue, alphaOK, alphaErr)
-	}
-	betaValue, betaOK, betaErr := db.Get("beta")
-	if betaErr != nil || !betaOK || string(betaValue) != `"b"` {
-		t.Fatalf("Get beta = %s, %v, %v", betaValue, betaOK, betaErr)
-	}
-	gammaValue, gammaOK, gammaErr := db.Get("gamma")
-	if gammaErr != nil || !gammaOK || string(gammaValue) != `"g"` {
-		t.Fatalf("Get gamma = %s, %v, %v", gammaValue, gammaOK, gammaErr)
 	}
 }
 

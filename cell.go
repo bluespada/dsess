@@ -68,7 +68,7 @@ func joinRefStrings(refs []Ref) string {
 	return strings.Join(names, ",")
 }
 
-func mintCellID() (string, error) {
+func generateCellID() (string, error) {
 	var rawID [16]byte
 	if _, err := rand.Read(rawID[:]); err != nil {
 		return "", fmt.Errorf("mint cell id: %w", err)
@@ -95,7 +95,7 @@ func copyRefs(refs []Ref) []Ref {
 }
 
 func createGenesisCell(sealCells int, sealBytes int64) (*Cell, error) {
-	cellID, err := mintCellID()
+	cellID, err := generateCellID()
 	if err != nil {
 		return nil, err
 	}

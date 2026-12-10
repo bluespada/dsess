@@ -87,6 +87,79 @@ func TestSealActiveSegmentWritesTrailerAndManifest_FR006_FR028(t *testing.T) {
 	}
 }
 
+func TestOpenRejectsTrailerCellCountMismatch_FR028(t *testing.T) {
+	storeDir := t.TempDir()
+	db := openDurableDBForTest(t, storeDir, nil)
+	appendKVSetCell(t, db, `{"k":"a","v":1}`)
+	if err := db.SealActiveSegment(); err != nil {
+		t.Fatalf("SealActiveSegment: %v", err)
+	}
+	segmentName := firstSegmentFileForTest(t, storeDir)
+	if err := db.Close(); err != nil {
+		t.Fatalf("Close: %v", err)
+	}
+	segmentPath := filepath.Join(storeDir, "segments", segmentName)
+	segmentBytes, err := os.ReadFile(segmentPath)
+	if err != nil {
+		t.Fatalf("read segment: %v", err)
+	}
+	editedBytes := bytes.Replace(segmentBytes, []byte(`"cells":2`), []byte(`"cells":9`), 1)
+	if bytes.Equal(editedBytes, segmentBytes) {
+		t.Fatal("trailer cells field not found in segment")
+	}
+	if err := os.WriteFile(segmentPath, editedBytes, 0o600); err != nil {
+		t.Fatalf("rewrite segment: %v", err)
+	}
+	if _, err := Open(storeDir, nil); err == nil {
+		t.Fatal("open with mismatched trailer cell count succeeded, want error")
+	}
+}
+
+func TestOpenRejectsTrailingLineAfterSealTrailer_FR028(t *testing.T) {
+	storeDir := t.TempDir()
+	db := openDurableDBForTest(t, storeDir, nil)
+	appendKVSetCell(t, db, `{"k":"a","v":1}`)
+	if err := db.SealActiveSegment(); err != nil {
+		t.Fatalf("SealActiveSegment: %v", err)
+	}
+	segmentName := firstSegmentFileForTest(t, storeDir)
+	if err := db.Close(); err != nil {
+		t.Fatalf("Close: %v", err)
+	}
+	appendRawBytesForTest(t, filepath.Join(storeDir, "segments", segmentName), []byte("{}\n"))
+	if _, err := Open(storeDir, nil); err == nil {
+		t.Fatal("open with trailing line after trailer succeeded, want error")
+	}
+}
+
+func TestOpenSkipsDuplicateSealEdit_FR028(t *testing.T) {
+	storeDir := t.TempDir()
+	db := openDurableDBForTest(t, storeDir, nil)
+	if _, err := db.Set("a", json.RawMessage(`"one"`)); err != nil {
+		t.Fatalf("Set a: %v", err)
+	}
+	if err := db.SealActiveSegment(); err != nil {
+		t.Fatalf("SealActiveSegment: %v", err)
+	}
+	if err := db.Close(); err != nil {
+		t.Fatalf("Close: %v", err)
+	}
+	manifestPath := filepath.Join(storeDir, "MANIFEST-000001.jsonl")
+	manifestBytes, err := os.ReadFile(manifestPath)
+	if err != nil {
+		t.Fatalf("read MANIFEST: %v", err)
+	}
+	manifestLines := splitNonEmptyLines(manifestBytes)
+	sealLine := manifestLines[len(manifestLines)-1]
+	appendRawBytesForTest(t, manifestPath, append(sealLine, '\n'))
+	reopenedDB := openDurableDBForTest(t, storeDir, nil)
+	defer reopenedDB.Close()
+	value, ok, err := reopenedDB.Get("a")
+	if err != nil || !ok || string(value) != `"one"` {
+		t.Fatalf("Get a after duplicate seal edit = %s, %v, %v", value, ok, err)
+	}
+}
+
 func TestSealThenAppendSurvivesReopen_FR006(t *testing.T) {
 	storeDir := t.TempDir()
 	db := openDurableDBForTest(t, storeDir, nil)
@@ -106,6 +179,128 @@ func TestSealThenAppendSurvivesReopen_FR006(t *testing.T) {
 	}
 	if string(cell.Payload) != `{"k":"after","v":2}` {
 		t.Fatalf("post-seal payload = %s", cell.Payload)
+	}
+}
+
+func TestShouldRetrySealAfterRotationFailure_FR006_FR028(t *testing.T) {
+	storeDir := t.TempDir()
+	db := openDurableDBForTest(t, storeDir, nil)
+	if _, err := db.Set("alpha", json.RawMessage(`"one"`)); err != nil {
+		t.Fatalf("Set alpha: %v", err)
+	}
+	activeDir := filepath.Join(storeDir, "active")
+	if err := os.Chmod(activeDir, 0o500); err != nil {
+		t.Fatalf("chmod active dir: %v", err)
+	}
+	t.Cleanup(func() { os.Chmod(activeDir, 0o700) })
+	if err := db.SealActiveSegment(); err == nil {
+		t.Fatal("seal with read-only active dir succeeded, want error")
+	}
+	if _, err := db.Set("beta", json.RawMessage(`"two"`)); err == nil {
+		t.Fatal("Set beta during seal failure succeeded, want error")
+	}
+	if err := os.Chmod(activeDir, 0o700); err != nil {
+		t.Fatalf("restore active dir: %v", err)
+	}
+	if err := db.SealActiveSegment(); err != nil {
+		t.Fatalf("retry seal: %v", err)
+	}
+	if _, err := db.Set("beta", json.RawMessage(`"two"`)); err != nil {
+		t.Fatalf("Set beta after seal recovery: %v", err)
+	}
+	manifestBytes, err := os.ReadFile(filepath.Join(storeDir, "MANIFEST-000001.jsonl"))
+	if err != nil {
+		t.Fatalf("read MANIFEST: %v", err)
+	}
+	segmentName := formatSegmentFileName(0)
+	if strings.Count(string(manifestBytes), segmentName) != 1 {
+		t.Fatalf("MANIFEST mentions segment %s %d times, want exactly 1", segmentName, strings.Count(string(manifestBytes), segmentName))
+	}
+	if err := db.Close(); err != nil {
+		t.Fatalf("Close: %v", err)
+	}
+	reopenedDB := openDurableDBForTest(t, storeDir, nil)
+	defer reopenedDB.Close()
+	alphaValue, alphaOK, alphaErr := reopenedDB.Get("alpha")
+	if alphaErr != nil || !alphaOK || string(alphaValue) != `"one"` {
+		t.Fatalf("Get alpha after reopen = %s, %v, %v", alphaValue, alphaOK, alphaErr)
+	}
+	betaValue, betaOK, betaErr := reopenedDB.Get("beta")
+	if betaErr != nil || !betaOK || string(betaValue) != `"two"` {
+		t.Fatalf("Get beta after reopen = %s, %v, %v", betaValue, betaOK, betaErr)
+	}
+}
+
+func TestShouldRejectSealedTrailerCellCountMismatch_FR028(t *testing.T) {
+	storeDir := t.TempDir()
+	db := openDurableDBForTest(t, storeDir, nil)
+	appendKVSetCell(t, db, `{"k":"a","v":1}`)
+	if err := db.SealActiveSegment(); err != nil {
+		t.Fatalf("SealActiveSegment: %v", err)
+	}
+	segmentName := firstSegmentFileForTest(t, storeDir)
+	if err := db.Close(); err != nil {
+		t.Fatalf("Close: %v", err)
+	}
+	segmentPath := filepath.Join(storeDir, "segments", segmentName)
+	segmentBytes, err := os.ReadFile(segmentPath)
+	if err != nil {
+		t.Fatalf("read segment: %v", err)
+	}
+	editedBytes := bytes.Replace(segmentBytes, []byte(`"cells":2`), []byte(`"cells":9`), 1)
+	if bytes.Equal(editedBytes, segmentBytes) {
+		t.Fatal("cells marker not found in segment trailer")
+	}
+	if err := os.WriteFile(segmentPath, editedBytes, 0o600); err != nil {
+		t.Fatalf("rewrite segment: %v", err)
+	}
+	if _, err := Open(storeDir, nil); err == nil {
+		t.Fatal("open with wrong trailer cell count succeeded, want error")
+	}
+}
+
+func TestShouldRejectTrailingLineAfterSealTrailer_FR028(t *testing.T) {
+	storeDir := t.TempDir()
+	db := openDurableDBForTest(t, storeDir, nil)
+	appendKVSetCell(t, db, `{"k":"a","v":1}`)
+	if err := db.SealActiveSegment(); err != nil {
+		t.Fatalf("SealActiveSegment: %v", err)
+	}
+	segmentName := firstSegmentFileForTest(t, storeDir)
+	if err := db.Close(); err != nil {
+		t.Fatalf("Close: %v", err)
+	}
+	appendRawBytesForTest(t, filepath.Join(storeDir, "segments", segmentName), []byte("{}\n"))
+	if _, err := Open(storeDir, nil); err == nil {
+		t.Fatal("open with trailing line after trailer succeeded, want error")
+	}
+}
+
+func TestShouldSkipDuplicateManifestSealEdit_FR006(t *testing.T) {
+	storeDir := t.TempDir()
+	db := openDurableDBForTest(t, storeDir, nil)
+	if _, err := db.Set("alpha", json.RawMessage(`"one"`)); err != nil {
+		t.Fatalf("Set alpha: %v", err)
+	}
+	if err := db.SealActiveSegment(); err != nil {
+		t.Fatalf("SealActiveSegment: %v", err)
+	}
+	if err := db.Close(); err != nil {
+		t.Fatalf("Close: %v", err)
+	}
+	manifestPath := filepath.Join(storeDir, "MANIFEST-000001.jsonl")
+	manifestBytes, err := os.ReadFile(manifestPath)
+	if err != nil {
+		t.Fatalf("read MANIFEST: %v", err)
+	}
+	manifestLines := splitNonEmptyLines(manifestBytes)
+	sealLine := manifestLines[len(manifestLines)-1]
+	appendRawBytesForTest(t, manifestPath, append(sealLine, '\n'))
+	reopenedDB := openDurableDBForTest(t, storeDir, nil)
+	defer reopenedDB.Close()
+	value, ok, err := reopenedDB.Get("alpha")
+	if err != nil || !ok || string(value) != `"one"` {
+		t.Fatalf("Get alpha after duplicate edit reopen = %s, %v, %v", value, ok, err)
 	}
 }
 

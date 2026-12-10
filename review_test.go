@@ -82,7 +82,7 @@ func TestLoadRejectsEditedActivePayload_FR010(t *testing.T) {
 	if err := db.Close(); err != nil {
 		t.Fatalf("Close: %v", err)
 	}
-	activePath := activeSegmentPathForTest(storeDir, 0)
+	activePath := buildActiveSegmentPathForTest(storeDir, 0)
 	activeBytes, err := os.ReadFile(activePath)
 	if err != nil {
 		t.Fatalf("read active segment: %v", err)
@@ -107,7 +107,7 @@ func TestLoadRejectsEditedActiveTimestamp_FR010(t *testing.T) {
 	if err := db.Close(); err != nil {
 		t.Fatalf("Close: %v", err)
 	}
-	activePath := activeSegmentPathForTest(storeDir, 0)
+	activePath := buildActiveSegmentPathForTest(storeDir, 0)
 	activeBytes, err := os.ReadFile(activePath)
 	if err != nil {
 		t.Fatalf("read active segment: %v", err)

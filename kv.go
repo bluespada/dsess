@@ -49,8 +49,6 @@ func (db *DB) Set(key string, value json.RawMessage) (Ref, error) {
 
 // Get returns the newest value set for key on the current leaf path. Get returns ok=false when no set cell for key sits on the path or a delete cell covers it. Get returns an error for a closed DB.
 func (db *DB) Get(key string) (json.RawMessage, bool, error) {
-	db.mu.Lock()
-	defer db.mu.Unlock()
 	if err := requireOpenDB(db); err != nil {
 		return nil, false, err
 	}
@@ -113,10 +111,8 @@ func (db *DB) Delete(key string) (Ref, error) {
 	return db.Append(kvDeleteKind, payload)
 }
 
-// Iter returns kv cells in ascending seq order restricted to opts.Prefix. Iter includes superseded sets and tombstones. Iter returns an error for a closed DB.
+// Iter returns kv cells in ascending seq order restricted to opts.Prefix. Iter includes superseded sets and tombstones and skips kv cells whose payloads do not parse. Iter returns an error for a closed DB.
 func (db *DB) Iter(opts IterOptions) ([]*Cell, error) {
-	db.mu.Lock()
-	defer db.mu.Unlock()
 	if err := requireOpenDB(db); err != nil {
 		return nil, err
 	}
@@ -124,7 +120,7 @@ func (db *DB) Iter(opts IterOptions) ([]*Cell, error) {
 	for _, cell := range db.kvOrder {
 		key, err := readKVCellKey(db, cell)
 		if err != nil {
-			return nil, err
+			continue
 		}
 		if strings.HasPrefix(key, opts.Prefix) {
 			matchedCells = append(matchedCells, cloneCell(cell))

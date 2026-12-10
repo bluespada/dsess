@@ -120,6 +120,9 @@ func loadExistingStore(db *DB) error {
 		if edit.Type != "seal" {
 			continue
 		}
+		if db.sealedSegments[edit.Segment] {
+			continue
+		}
 		if err := loadSealedSegment(db, edit, &expectedSeq); err != nil {
 			return err
 		}
@@ -128,7 +131,7 @@ func loadExistingStore(db *DB) error {
 	if err := openActiveFile(db); err != nil {
 		return err
 	}
-	committedBytes, activeFileSize, err := replayActiveSegment(db, &expectedSeq)
+	committedBytes, activeFileSize, err := loadCommittedActiveSegment(db, &expectedSeq)
 	if err != nil {
 		return err
 	}
@@ -181,7 +184,7 @@ func loadSealedSegment(db *DB, edit manifestEdit, expectedSeq *int64) error {
 				seenTrailer = true
 				break
 			}
-			digests = append(digests, hashLeafLine(line))
+			digests = append(digests, hashSealedCellLine(line))
 			cellBytesTotal += int64(len(line))
 			parsedCell := parsedLine.Cell
 			pendingCells = append(pendingCells, &parsedCell)
@@ -196,6 +199,15 @@ func loadSealedSegment(db *DB, edit manifestEdit, expectedSeq *int64) error {
 	if !seenTrailer {
 		return fmt.Errorf("sealed segment %s has no trailer", edit.Segment)
 	}
+	if trailingLine, readErr := reader.ReadBytes('\n'); len(trailingLine) > 0 || readErr == nil {
+		return fmt.Errorf("sealed segment %s has lines after its trailer", edit.Segment)
+	}
+	if trailer.Cells != len(pendingCells) {
+		return fmt.Errorf("seal trailer cell count mismatch for segment %s", edit.Segment)
+	}
+	if len(pendingCells) > 0 && (pendingCells[0].Seq != trailer.SeqLo || pendingCells[len(pendingCells)-1].Seq != trailer.SeqHi) {
+		return fmt.Errorf("seal trailer seq range mismatch for segment %s", edit.Segment)
+	}
 	if trailer.Segment != edit.Segment || trailer.SeqLo != edit.SeqLo || trailer.SeqHi != edit.SeqHi || trailer.Cells != edit.Cells || trailer.Bytes != edit.Bytes || trailer.MerkleRoot != edit.MerkleRoot {
 		return fmt.Errorf("seal trailer mismatch for segment %s", edit.Segment)
 	}
@@ -209,10 +221,11 @@ func loadSealedSegment(db *DB, edit manifestEdit, expectedSeq *int64) error {
 		return fmt.Errorf("segment %s merkle root mismatch", edit.Segment)
 	}
 	for _, cell := range pendingCells {
-		if err := attachLoadedCell(db, cell, expectedSeq); err != nil {
+		if err := indexLoadedCell(db, cell, expectedSeq); err != nil {
 			return err
 		}
 	}
+	db.sealedSegments[edit.Segment] = true
 	db.prevSeal = edit.MerkleRoot
 	return nil
 }
@@ -229,7 +242,7 @@ type sealedLine struct {
 	Cell
 }
 
-func replayActiveSegment(db *DB, expectedSeq *int64) (int64, int64, error) {
+func loadCommittedActiveSegment(db *DB, expectedSeq *int64) (int64, int64, error) {
 	if _, err := db.activeFile.Seek(0, io.SeekStart); err != nil {
 		return 0, 0, fmt.Errorf("seek active segment: %w", err)
 	}
@@ -260,7 +273,7 @@ func replayActiveSegment(db *DB, expectedSeq *int64) (int64, int64, error) {
 				}
 			}
 			for _, cell := range pendingCells {
-				if err := attachLoadedCell(db, cell, expectedSeq); err != nil {
+				if err := indexLoadedCell(db, cell, expectedSeq); err != nil {
 					return 0, 0, err
 				}
 			}
@@ -282,7 +295,7 @@ type activeLine struct {
 	Cell
 }
 
-func attachLoadedCell(db *DB, cell *Cell, expectedSeq *int64) error {
+func indexLoadedCell(db *DB, cell *Cell, expectedSeq *int64) error {
 	if cell.Seq != *expectedSeq {
 		return fmt.Errorf("cell %s seq %d breaks contiguity at %d", cell.ID, cell.Seq, *expectedSeq)
 	}
@@ -290,6 +303,26 @@ func attachLoadedCell(db *DB, cell *Cell, expectedSeq *int64) error {
 	if cell.ContentHash != ComputeCellHash(cell) {
 		return fmt.Errorf("cell %s content hash mismatch", cell.ID)
 	}
+	if cell.Seq == 0 && cell.Kind != genesisKind {
+		return fmt.Errorf("cell %s at seq 0 is not a genesis cell", cell.ID)
+	}
+	if db.seenIDs[cell.ID] {
+		return fmt.Errorf("duplicate cell id %s", cell.ID)
+	}
+	for _, depRef := range cell.Deps {
+		if !db.seenIDs[string(depRef)] {
+			return fmt.Errorf("cell %s dep %q does not resolve", cell.ID, string(depRef))
+		}
+	}
+	stagedConsumes := make(map[string]bool, len(cell.Consumes))
+	for _, consumedRef := range cell.Consumes {
+		consumedID := string(consumedRef)
+		if db.consumed[consumedID] || stagedConsumes[consumedID] {
+			return fmt.Errorf("cell %s consumes ref %q already consumed", cell.ID, consumedID)
+		}
+		stagedConsumes[consumedID] = true
+	}
+	db.seenIDs[cell.ID] = true
 	if cell.ParentID != "" {
 		if _, parentExists := db.byID[cell.ParentID]; !parentExists {
 			db.quarantined = append(db.quarantined, cell)
@@ -308,6 +341,14 @@ func openActiveFile(db *DB) error {
 	activeFile, err := os.OpenFile(activePath, os.O_CREATE|os.O_RDWR, 0o600)
 	if err != nil {
 		return fmt.Errorf("open active segment: %w", err)
+	}
+	if err := syncDirectoryPath(filepath.Dir(activePath)); err != nil {
+		activeFile.Close()
+		return err
+	}
+	if _, err := activeFile.Seek(0, io.SeekEnd); err != nil {
+		activeFile.Close()
+		return fmt.Errorf("seek active segment: %w", err)
 	}
 	db.activeFile = activeFile
 	return nil
@@ -383,18 +424,6 @@ func splitRawLines(rawBytes []byte) [][]byte {
 	}
 	if start < len(rawBytes) {
 		lines = append(lines, rawBytes[start:])
-	}
-	return lines
-}
-
-func splitNonEmptyLines(rawBytes []byte) [][]byte {
-	var lines [][]byte
-	for _, line := range splitRawLines(rawBytes) {
-		trimmed := bytes.TrimSpace(line)
-		if len(trimmed) == 0 {
-			continue
-		}
-		lines = append(lines, trimmed)
 	}
 	return lines
 }

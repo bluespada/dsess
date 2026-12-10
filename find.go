@@ -29,8 +29,6 @@ type scoredCell struct {
 
 // Find returns cells on the current leaf path matching query. Text matches rank by descending BM25 score with seq order breaking ties. Find returns an error for a closed DB.
 func (db *DB) Find(query FindQuery) ([]Hit, error) {
-	db.mu.Lock()
-	defer db.mu.Unlock()
 	if err := requireOpenDB(db); err != nil {
 		return nil, err
 	}

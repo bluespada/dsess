@@ -212,6 +212,59 @@ func TestIntegrationKillAndReopen_FR009(t *testing.T) {
 	}
 }
 
+func TestIntegrationPersistedLinesParseAsJSON_NFR002(t *testing.T) {
+	storeDir := t.TempDir()
+	db := openDurableStoreForTest(t, storeDir, nil)
+	setValueForTest(t, db, "alpha", `"one"`)
+	setValueForTest(t, db, "beta", `"two"`)
+	if err := db.SealActiveSegment(); err != nil {
+		t.Fatalf("SealActiveSegment: %v", err)
+	}
+	setValueForTest(t, db, "gamma", `"three"`)
+	if err := db.Close(); err != nil {
+		t.Fatalf("Close: %v", err)
+	}
+	lineCount := countParseablePersistedLinesForTest(t, storeDir)
+	if lineCount != 8 {
+		t.Fatalf("persisted JSON line count = %d, want 8", lineCount)
+	}
+}
+
+func countParseablePersistedLinesForTest(t *testing.T, storeDir string) int {
+	t.Helper()
+	lineCount := 0
+	walkErr := filepath.WalkDir(storeDir, func(path string, entry os.DirEntry, walkErr error) error {
+		if walkErr != nil {
+			return walkErr
+		}
+		if entry.IsDir() {
+			return nil
+		}
+		if filepath.Ext(entry.Name()) != ".jsonl" {
+			return nil
+		}
+		fileBytes, err := os.ReadFile(path)
+		if err != nil {
+			return err
+		}
+		for _, line := range strings.Split(string(fileBytes), "\n") {
+			if strings.TrimSpace(line) == "" {
+				continue
+			}
+			var parsedValue any
+			if err := json.Unmarshal([]byte(line), &parsedValue); err != nil {
+				return fmt.Errorf("persisted line in %s does not parse: %w", path, err)
+			}
+			lineCount++
+		}
+		return nil
+	})
+	if walkErr != nil {
+		t.Fatalf("walk store: %v", walkErr)
+	}
+	return lineCount
+}
+
 func TestIntegrationSecondWriterRefused_FR029(t *testing.T) {
 	storeDir := t.TempDir()
 	db := openDurableStoreForTest(t, storeDir, nil)

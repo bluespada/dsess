@@ -12,8 +12,6 @@ type positionPayload struct {
 
 // Rewind moves the leaf to ref and records the move as a position cell under the current leaf. Rewind returns an error when ref does not exist, the DB is closed, or a previous sealing failure is pending. Rewinding to the current leaf writes no cell.
 func (db *DB) Rewind(ref Ref) error {
-	db.mu.Lock()
-	defer db.mu.Unlock()
 	if err := requireOpenDB(db); err != nil {
 		return err
 	}
@@ -41,9 +39,11 @@ func (db *DB) Rewind(ref Ref) error {
 	if err := runKindVerifiers(db, candidateCells); err != nil {
 		return err
 	}
-	_, commitErr := commitAndIndexCells(db, candidateCells)
-	db.leaf = targetCell.ID
-	rebuildKVView(db)
+	_, committed, commitErr := commitAndIndexCells(db, candidateCells)
+	if committed {
+		db.leaf = targetCell.ID
+		rebuildKVView(db)
+	}
 	return commitErr
 }
 

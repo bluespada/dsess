@@ -4,7 +4,6 @@ import (
 	"errors"
 	"fmt"
 	"os"
-	"sync"
 )
 
 // Options carries the per-DB seal limits. A nil Options value and each zero field resolve to the defaults at open. Negative field values cause open to return an error.
@@ -13,9 +12,8 @@ type Options struct {
 	SealBytes int64
 }
 
-// DB is a cell store that holds cells in memory behind a mutex. Operations on a closed DB return an error.
+// DB is a cell store that holds cells in memory. DB is not safe for concurrent use: the caller serializes calls on a DB or confines a DB to one goroutine, including Close. Operations on a closed DB return an error.
 type DB struct {
-	mu        sync.Mutex
 	durable   bool
 	dir       string
 	sealCells int
@@ -39,9 +37,11 @@ type DB struct {
 	kvCache        map[*Cell]kvParsedCell
 	kvOrder        []*Cell
 	dirtyActive    bool
+	sealedSegments map[string]bool
+	seenIDs        map[string]bool
 }
 
-// VerifyFunc decides whether a candidate cell may be appended under a kind. A nil VerifyFunc accepts every candidate cell.
+// VerifyFunc decides whether a candidate cell may be appended under a kind. The function receives a copy of the candidate cell. A nil VerifyFunc accepts every candidate cell.
 type VerifyFunc func(*Cell) error
 
 const (
@@ -83,8 +83,6 @@ func OpenMemory(opts *Options) (*DB, error) {
 
 // Close closes the DB. A durable DB syncs and closes its files and releases the writer lock. Close returns nil on every repeated call.
 func (db *DB) Close() error {
-	db.mu.Lock()
-	defer db.mu.Unlock()
 	if db.closed {
 		return nil
 	}
@@ -97,8 +95,6 @@ func (db *DB) Close() error {
 
 // RegisterKind registers verify under name on the DB. RegisterKind returns an error for an empty name, a duplicate name, or a closed DB.
 func (db *DB) RegisterKind(name string, verify VerifyFunc) error {
-	db.mu.Lock()
-	defer db.mu.Unlock()
 	if err := requireOpenDB(db); err != nil {
 		return err
 	}
@@ -114,15 +110,17 @@ func (db *DB) RegisterKind(name string, verify VerifyFunc) error {
 
 func createEmptyDB(durable bool, dir string, sealCells int, sealBytes int64) *DB {
 	db := &DB{
-		durable:   durable,
-		dir:       dir,
-		sealCells: sealCells,
-		sealBytes: sealBytes,
-		byID:      make(map[string]*Cell),
-		kinds:     make(map[string]VerifyFunc),
-		consumed:  make(map[string]bool),
-		kvView:    make(map[string]kvViewEntry),
-		kvCache:   make(map[*Cell]kvParsedCell),
+		durable:        durable,
+		dir:            dir,
+		sealCells:      sealCells,
+		sealBytes:      sealBytes,
+		byID:           make(map[string]*Cell),
+		kinds:          make(map[string]VerifyFunc),
+		consumed:       make(map[string]bool),
+		kvView:         make(map[string]kvViewEntry),
+		kvCache:        make(map[*Cell]kvParsedCell),
+		sealedSegments: make(map[string]bool),
+		seenIDs:        make(map[string]bool),
 	}
 	seedBuiltinKinds(db.kinds)
 	return db
