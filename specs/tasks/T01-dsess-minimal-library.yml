@@ -1,0 +1,327 @@
+# specs/tasks/T01-dsess-minimal-library.yml
+#
+# Merged from T01-foundation, T02-store, T03-tree-query, and T04-showcase on
+# 2026-12-10. Task bodies unchanged; the three whole-file dependencies on
+# T03-tree-query.yml are expanded to that file's four task names. Key order
+# is fixed. Timestamps are ISO-8601 UTC. Task names must be unique across
+# every file under specs/tasks/, because dependsOn resolves against them.
+
+- name: Core envelope genesis and content hash
+  description: Cell type, ref, genesis cell, and canonical content hash in the root package.
+  content: |
+    Satisfies: FR-007, FR-008, FR-010
+
+    In package dsess at the repository root, add cell.go defining Cell and Ref with the core envelope (id, parentId, seq, timestamp, kind name, payload, deps, consumes) and a content hash computed over the canonical envelope bytes plus the raw payload bytes exactly as stored, excluding proofs. A new store's first cell is the genesis cell at seq 0 carrying the birth policy. Payloads are hashed as stored bytes, never re-encoded. No subpackages and no storage code in this task.
+  status: complete
+  dependsOn: []
+  goals:
+    - A new store contains a genesis cell at seq 0
+    - Two identical payloads produce the golden content hash from the test vectors
+    - A cell JSON round trip preserves the payload bytes exactly
+  authored:
+    - bluespada
+  createdAt: 2026-12-10T07:11:23Z
+  updatedAt: 2026-12-10T07:38:19Z
+
+- name: Seal options and defaults
+  description: Options carrying the configurable seal limits with documented defaults.
+  content: |
+    Satisfies: FR-003, FR-004, FR-005
+
+    In db.go add Options with SealCells and SealBytes. A nil Options or a zero field resolves to the defaults of 2049 payload cells and 16 MiB, the seal trailer not counted. Resolved values are recorded in the genesis payload so a later change is a policy edit, not a rewrite. Negative option values are rejected at open.
+  status: complete
+  dependsOn:
+    - Core envelope genesis and content hash
+  goals:
+    - Nil options resolve to 2049 cells and 16 MiB
+    - A caller override of either limit is honored
+    - The resolved limits appear in the genesis cell payload
+  authored:
+    - bluespada
+  createdAt: 2026-12-10T07:11:23Z
+  updatedAt: 2026-12-10T07:38:19Z
+
+- name: Kind registry with verifier funcs
+  description: RegisterKind storing one verifier func per kind name on the DB.
+  content: |
+    Satisfies: FR-011, FR-012
+
+    Add a kinds map on DB in the root package and RegisterKind(name, verifyFunc) where the verifier is a plain func over the candidate cell. Appending a cell of an unregistered kind is rejected. A verifier error rejects the append with no visible cell and no leaf movement. Built-in kinds live in the same map, seeded at open. Duplicate registration is rejected.
+  status: complete
+  dependsOn:
+    - Core envelope genesis and content hash
+  goals:
+    - A registered custom kind appends successfully
+    - A verifier rejection leaves no visible cell
+    - An unregistered kind is rejected
+  authored:
+    - bluespada
+  createdAt: 2026-12-10T07:11:23Z
+  updatedAt: 2026-12-10T07:38:19Z
+
+- name: In-memory open mode
+  description: OpenMemory builds a working store that writes nothing to disk.
+  content: |
+    Satisfies: FR-002
+
+    Add OpenMemory in db.go returning a DB whose append path skips all file writes through a single durable flag on the DB struct. The in-memory indexes (by id, children, seq order, leaf) are the primary state in this mode and stay the primary state in durable mode in this version. Close discards everything. No driver type and no storage interface in this task.
+  status: complete
+  dependsOn:
+    - Core envelope genesis and content hash
+  goals:
+    - A memory store appends and reads back cells with no files created
+    - Close discards the store contents
+  authored:
+    - bluespada
+  createdAt: 2026-12-10T07:11:23Z
+  updatedAt: 2026-12-10T07:38:19Z
+
+- name: Append batch WAL and durable ack
+  description: Atomic batch append with JSONL commit markers and ack only after durability.
+  content: |
+    Satisfies: FR-009, FR-015, FR-016
+
+    In append.go, Append and AppendBatch mint ids in order, chain each cell to the current leaf, assign consecutive seqs, run kind verifiers grouped per kind over the whole batch, then commit. Durable mode writes the batch lines plus a commit marker line to the active segment, fsyncs, and only then indexes the cells and acknowledges. Any verifier or write failure applies nothing. Memory mode runs the identical path minus the file writes. After a successful batch, trigger auto-seal when the resolved limits are reached.
+  status: complete
+  dependsOn:
+    - Core envelope genesis and content hash
+    - Kind registry with verifier funcs
+    - In-memory open mode
+  goals:
+    - A rejected batch leaves leaf and seq unchanged
+    - A durable batch is readable back after reopen
+    - Auto-seal fires at a 3-cell limit in tests
+  authored:
+    - bluespada
+  createdAt: 2026-12-10T07:11:23Z
+  updatedAt: 2026-12-10T07:38:19Z
+
+- name: Edge checks for deps and consumes
+  description: Dependency resolution and exactly-once consumption enforced at append.
+  content: |
+    Satisfies: FR-013, FR-014
+
+    At append time, every deps ref must resolve to an existing cell and duplicate deps in one batch are rejected. A consumes ref may be settled by exactly one cell across the whole store's history, including abandoned branches; a second consume of the same ref on any branch is rejected with nothing applied.
+  status: complete
+  dependsOn:
+    - Append batch WAL and durable ack
+    - Kind registry with verifier funcs
+  goals:
+    - An append with an unresolved dep is rejected
+    - A second consume of the same ref is rejected
+    - A settled consume remains settled after reopen
+  authored:
+    - bluespada
+  createdAt: 2026-12-10T07:11:23Z
+  updatedAt: 2026-12-10T07:38:19Z
+
+- name: Writer lock and close release
+  description: Exclusive flock on the store directory, released on close.
+  content: |
+    Satisfies: FR-029, FR-030
+
+    In lock.go, a durable open takes a non-blocking exclusive flock on a LOCK file in the store directory before any repair or load, refusing a second writable open with a clear error. Close releases the descriptor and the lock. Memory mode takes no lock. The lock is the kernel flock only; no epoch protocol is added in this task.
+  status: complete
+  dependsOn:
+    - Core envelope genesis and content hash
+  goals:
+    - A second writable open fails while the first is open
+    - An open after Close succeeds on the same directory
+  authored:
+    - bluespada
+  createdAt: 2026-12-10T07:11:23Z
+  updatedAt: 2026-12-10T07:38:19Z
+
+- name: JSONL load torn tail and orphan quarantine
+  description: Replay of sealed and active segments with committed-prefix recovery.
+  content: |
+    Satisfies: FR-001, FR-026, FR-027, FR-031
+
+    In load.go, durable open creates the directory layout when absent, reads the MANIFEST to learn segment order, replays sealed segments, then replays the active segment keeping only marker-covered batches. A torn final line is discarded. A batch whose marker never landed is dropped unless it passes full validation, resolving parents, with contiguous seqs. A cell whose parent cannot be found is quarantined: excluded from the live indexes and never advances the leaf. A quarantined cell stays unreadable and out of the live indexes until its parent loads.
+  status: complete
+  dependsOn:
+    - Append batch WAL and durable ack
+    - Writer lock and close release
+  goals:
+    - Reopen after Close returns every acknowledged cell
+    - A torn trailing line is discarded with the prefix intact
+    - An orphan cell does not advance the leaf
+  authored:
+    - bluespada
+  createdAt: 2026-12-10T07:11:23Z
+  updatedAt: 2026-12-10T07:38:19Z
+
+- name: Segment sealing manifest and verification
+  description: Sealed JSONL segments with trailer Merkle root, offset index, and MANIFEST edits.
+  content: |
+    Satisfies: FR-006, FR-028
+
+    In segment.go, sealing writes the active cells as one segment file of JSON lines ending with a seal trailer line carrying cell count, byte count, seq range, Merkle root over the raw cell lines with domain separation, and the previous seal hash. Alongside it, write an idx.jsonl offset index with one short-key line per cell (id, seq, offset, length), then append the seal edit to MANIFEST and update CURRENT by rename. Verification recomputes every sealed segment root on open and compares it with the trailer and MANIFEST entries, so a tampered sealed line fails the open.
+  status: complete
+  dependsOn:
+    - Seal options and defaults
+    - JSONL load torn tail and orphan quarantine
+  goals:
+    - A manual seal produces one segment file with a trailer line
+    - Flipping one byte in a sealed cell line makes verification fail
+    - The MANIFEST lists the sealed segment with its root
+  authored:
+    - bluespada
+  createdAt: 2026-12-10T07:11:23Z
+  updatedAt: 2026-12-10T07:38:19Z
+
+- name: Leaf moves and sibling branches
+  description: Rewind moves the recorded leaf; later appends form a sibling branch.
+  content: |
+    Satisfies: FR-020, FR-021
+
+    In tree.go, Rewind(ref) validates the ref exists, records the move as a position cell (itself a child of the current leaf), and updates leaf in the indexes. History is never deleted or rewritten. Appending after a rewind creates a sibling branch while the earlier branch's cells keep their refs and payloads. The genesis cell is a valid rewind target and a nonexistent ref errors.
+  status: complete
+  dependsOn:
+    - Append batch WAL and durable ack
+  goals:
+    - After rewind and append, the old branch cells are unchanged by ref
+    - The new branch leaf path excludes the abandoned tip
+    - Leaf position survives reopen
+  authored:
+    - bluespada
+  createdAt: 2026-12-10T07:11:23Z
+  updatedAt: 2026-12-10T07:38:19Z
+
+- name: KV set get delete on leaf path
+  description: Key-value operations as cells resolved newest-first on the leaf path.
+  content: |
+    Satisfies: FR-017, FR-018, FR-019
+
+    In kv.go, Set appends a kv.set cell under the current leaf, Get walks the leaf path newest-first returning the first set value for the key, and Delete appends a kv.delete tombstone cell so later Gets on that path report absence. Values are JSON values stored as the cell payload. Rewinding past a delete makes the earlier value visible again on that branch. Deleting a key that was never set still appends the tombstone.
+  status: complete
+  dependsOn:
+    - Append batch WAL and durable ack
+  goals:
+    - Set then Get returns the written JSON value
+    - Get after Delete on the same path reports absence
+    - A branched Get returns the value set on that branch
+  authored:
+    - bluespada
+  createdAt: 2026-12-10T07:11:23Z
+  updatedAt: 2026-12-10T07:38:19Z
+
+- name: Find by text prefix and kind
+  description: FindQuery over the leaf path with text ranking, key prefix, and kind filter.
+  content: |
+    Satisfies: FR-022, FR-023, FR-024
+
+    In find.go, Find takes a FindQuery with Text, Prefix, Kind, and Limit fields and searches cells on the current leaf path by default. Text matching uses BM25 over payload text derived at append time, never persisted per line. Results return ref, score, and the cell. Prefix results are the latest set cell per matching key.
+  status: complete
+  dependsOn:
+    - KV set get delete on leaf path
+    - Leaf moves and sibling branches
+  goals:
+    - A text query ranks the matching cell first
+    - A prefix query returns no key outside the prefix
+    - A kind filter returns only cells of that kind
+    - A branch-local find excludes cells only on the other branch
+  authored:
+    - bluespada
+  createdAt: 2026-12-10T07:11:23Z
+  updatedAt: 2026-12-10T07:38:19Z
+
+- name: Prefix iteration in seq order
+  description: Streaming iteration over cells in sequence order within a key prefix.
+  content: |
+    Satisfies: FR-025
+
+    In kv.go, Iter streams cells in ascending seq order restricted to a key prefix, yielding each cell once without materializing the store. Deleted and superseded sets are still cells and appear in seq order; latest-value resolution is Get's job, not the iterator's. Tombstone cells are included as ordinary cells.
+  status: complete
+  dependsOn:
+    - KV set get delete on leaf path
+  goals:
+    - Iteration yields strictly ascending seq values
+    - Iteration with a prefix yields only matching keys
+  authored:
+    - bluespada
+  createdAt: 2026-12-10T07:11:23Z
+  updatedAt: 2026-12-10T07:38:19Z
+
+- name: Test directory suite
+  description: Automated tests under test/ covering the functional requirements end to end.
+  content: |
+    Satisfies: FR-032
+
+    Create the test/ directory holding integration tests that drive the public API: durable reopen, torn-tail recovery, tiny-limit sealing, tamper detection, branch isolation, exactly-once consumes, and second-writer refusal. White-box unit tests may also live beside their root files. Every functional requirement from FR-001 to FR-031 is named in at least one test name or comment so coverage is auditable.
+  status: complete
+  dependsOn:
+    - Leaf moves and sibling branches
+    - KV set get delete on leaf path
+    - Find by text prefix and kind
+    - Prefix iteration in seq order
+  goals:
+    - The test directory exists with tests naming FR ids
+    - go test ./... passes
+  authored:
+    - bluespada
+  createdAt: 2026-12-10T07:11:23Z
+  updatedAt: 2026-12-10T07:38:19Z
+
+- name: Runnable examples program
+  description: A small program under examples/ demonstrating Set, Get, and Find.
+  content: |
+    Satisfies: FR-033
+
+    Create the examples/ directory with one small runnable program that opens a store, registers one custom kind, sets several values, reads one back, runs a text Find, rewinds, writes a branch value, and prints the branch-local result. The program uses only the public API and exits non-zero clipped output free when run with go run.
+  status: complete
+  dependsOn:
+    - Leaf moves and sibling branches
+    - KV set get delete on leaf path
+    - Find by text prefix and kind
+    - Prefix iteration in seq order
+  goals:
+    - The example program runs with go run and exits zero
+    - Its output shows the branch-local value after rewind
+  authored:
+    - bluespada
+  createdAt: 2026-12-10T07:11:23Z
+  updatedAt: 2026-12-10T07:38:19Z
+
+- name: Benchmarks on a 10000 cell fixture
+  description: Benchmarks for append, Get, and Find over a generated 10000-cell fixture.
+  content: |
+    Satisfies: FR-034, NFR-006, NFR-007, NFR-008
+
+    Create the benchmarks directory with Go benchmarks that build a deterministic 10000-cell fixture from a fixed seed, then measure batch append, Get, and text Find. Record the measured ns per operation for build, memory, and durable modes in a results file in the same directory. Hostname, CPU, and Go version are recorded beside the numbers.
+  status: complete
+  dependsOn:
+    - Leaf moves and sibling branches
+    - KV set get delete on leaf path
+    - Find by text prefix and kind
+    - Prefix iteration in seq order
+  goals:
+    - The benchmarks run to completion
+    - A results file records append, Get, and Find numbers
+    - In-memory Get averages under 100 microseconds per operation
+    - In-memory text Find averages under 50 milliseconds per query
+  authored:
+    - bluespada
+  createdAt: 2026-12-10T07:11:23Z
+  updatedAt: 2026-12-10T07:38:19Z
+
+- name: Release audit gates
+  description: Verify the documented non-functional requirements in one auditable pass.
+  content: |
+    Satisfies: NFR-001, NFR-002, NFR-003, NFR-004, NFR-005, NFR-009
+
+    Run and record the release gates: module manifest shows zero external dependencies, every fixture record parses as one JSON value per line, exported API count is at most 30 identifiers, no source file exceeds 600 lines, the full test suite finishes within 60 seconds, and a kill-and-reopen check confirms acknowledged appends survive. The API count is the top-level exported declarations from the generated API documentation, struct fields excluded.
+  status: complete
+  dependsOn:
+    - Test directory suite
+    - Runnable examples program
+    - Benchmarks on a 10000 cell fixture
+  goals:
+    - go.mod contains no require directives
+    - Test suite completes within 60 seconds
+    - Exported API count is at most 30
+    - No source file exceeds 600 lines
+  authored:
+    - bluespada
+  createdAt: 2026-12-10T07:11:23Z
+  updatedAt: 2026-12-10T07:38:19Z
