@@ -21,7 +21,7 @@
   authored:
     - bluespada
   createdAt: 2026-12-10T07:11:23Z
-  updatedAt: 2026-12-10T07:38:19Z
+  updatedAt: 2026-12-10T09:37:12Z
 
 - name: Seal options and defaults
   description: Options carrying the configurable seal limits with documented defaults.
@@ -39,7 +39,7 @@
   authored:
     - bluespada
   createdAt: 2026-12-10T07:11:23Z
-  updatedAt: 2026-12-10T07:38:19Z
+  updatedAt: 2026-12-10T09:37:12Z
 
 - name: Kind registry with verifier funcs
   description: RegisterKind storing one verifier func per kind name on the DB.
@@ -57,7 +57,7 @@
   authored:
     - bluespada
   createdAt: 2026-12-10T07:11:23Z
-  updatedAt: 2026-12-10T07:38:19Z
+  updatedAt: 2026-12-10T09:37:12Z
 
 - name: In-memory open mode
   description: OpenMemory builds a working store that writes nothing to disk.
@@ -74,7 +74,7 @@
   authored:
     - bluespada
   createdAt: 2026-12-10T07:11:23Z
-  updatedAt: 2026-12-10T07:38:19Z
+  updatedAt: 2026-12-10T09:37:12Z
 
 - name: Append batch WAL and durable ack
   description: Atomic batch append with JSONL commit markers and ack only after durability.
@@ -94,7 +94,7 @@
   authored:
     - bluespada
   createdAt: 2026-12-10T07:11:23Z
-  updatedAt: 2026-12-10T07:38:19Z
+  updatedAt: 2026-12-10T09:37:12Z
 
 - name: Edge checks for deps and consumes
   description: Dependency resolution and exactly-once consumption enforced at append.
@@ -113,7 +113,7 @@
   authored:
     - bluespada
   createdAt: 2026-12-10T07:11:23Z
-  updatedAt: 2026-12-10T07:38:19Z
+  updatedAt: 2026-12-10T09:37:12Z
 
 - name: Writer lock and close release
   description: Exclusive flock on the store directory, released on close.
@@ -130,7 +130,7 @@
   authored:
     - bluespada
   createdAt: 2026-12-10T07:11:23Z
-  updatedAt: 2026-12-10T07:38:19Z
+  updatedAt: 2026-12-10T09:37:12Z
 
 - name: JSONL load torn tail and orphan quarantine
   description: Replay of sealed and active segments with committed-prefix recovery.
@@ -149,7 +149,7 @@
   authored:
     - bluespada
   createdAt: 2026-12-10T07:11:23Z
-  updatedAt: 2026-12-10T07:38:19Z
+  updatedAt: 2026-12-10T09:37:12Z
 
 - name: Segment sealing manifest and verification
   description: Sealed JSONL segments with trailer Merkle root, offset index, and MANIFEST edits.
@@ -168,7 +168,7 @@
   authored:
     - bluespada
   createdAt: 2026-12-10T07:11:23Z
-  updatedAt: 2026-12-10T07:38:19Z
+  updatedAt: 2026-12-10T09:37:12Z
 
 - name: Leaf moves and sibling branches
   description: Rewind moves the recorded leaf; later appends form a sibling branch.
@@ -186,7 +186,7 @@
   authored:
     - bluespada
   createdAt: 2026-12-10T07:11:23Z
-  updatedAt: 2026-12-10T07:38:19Z
+  updatedAt: 2026-12-10T09:37:12Z
 
 - name: KV set get delete on leaf path
   description: Key-value operations as cells resolved newest-first on the leaf path.
@@ -204,7 +204,7 @@
   authored:
     - bluespada
   createdAt: 2026-12-10T07:11:23Z
-  updatedAt: 2026-12-10T07:38:19Z
+  updatedAt: 2026-12-10T09:37:12Z
 
 - name: Find by text prefix and kind
   description: FindQuery over the leaf path with text ranking, key prefix, and kind filter.
@@ -224,7 +224,7 @@
   authored:
     - bluespada
   createdAt: 2026-12-10T07:11:23Z
-  updatedAt: 2026-12-10T07:38:19Z
+  updatedAt: 2026-12-10T09:37:12Z
 
 - name: Prefix iteration in seq order
   description: Streaming iteration over cells in sequence order within a key prefix.
@@ -241,7 +241,7 @@
   authored:
     - bluespada
   createdAt: 2026-12-10T07:11:23Z
-  updatedAt: 2026-12-10T07:38:19Z
+  updatedAt: 2026-12-10T09:37:12Z
 
 - name: Test directory suite
   description: Automated tests under test/ covering the functional requirements end to end.
@@ -261,7 +261,7 @@
   authored:
     - bluespada
   createdAt: 2026-12-10T07:11:23Z
-  updatedAt: 2026-12-10T07:38:19Z
+  updatedAt: 2026-12-10T09:37:12Z
 
 - name: Runnable examples program
   description: A small program under examples/ demonstrating Set, Get, and Find.
@@ -281,7 +281,7 @@
   authored:
     - bluespada
   createdAt: 2026-12-10T07:11:23Z
-  updatedAt: 2026-12-10T07:38:19Z
+  updatedAt: 2026-12-10T09:37:12Z
 
 - name: Benchmarks on a 10000 cell fixture
   description: Benchmarks for append, Get, and Find over a generated 10000-cell fixture.
@@ -303,7 +303,7 @@
   authored:
     - bluespada
   createdAt: 2026-12-10T07:11:23Z
-  updatedAt: 2026-12-10T07:38:19Z
+  updatedAt: 2026-12-10T09:37:12Z
 
 - name: Release audit gates
   description: Verify the documented non-functional requirements in one auditable pass.
@@ -324,4 +324,4 @@
   authored:
     - bluespada
   createdAt: 2026-12-10T07:11:23Z
-  updatedAt: 2026-12-10T07:38:19Z
+  updatedAt: 2026-12-10T09:37:12Z

@@ -20,7 +20,7 @@ No Makefile, task runner, CI workflow, or linter configuration exists yet, so th
 
 ## Code Guideline
 
-PRD 001 sets hard first-release limits — standard library only, at most 30 exported identifiers, no source file over 600 lines, one JSON value per line on disk (NFR-001 to NFR-004) — and the naming and commenting rules below are stricter than the toolchain and apply to every `.go` file, including tests, examples, and benchmarks.
+PRD 001 sets hard first-release limits — standard library only, at most 30 top-level exported declarations (struct fields excluded), no source file over 600 lines, one JSON value per line on disk (NFR-001 to NFR-004) — and the naming and commenting rules below are stricter than the toolchain and apply to every `.go` file, including tests, examples, and benchmarks.
 
 - Public means exported in Go: the identifier starts with a capital letter. This covers exported types, constants, variables, functions, methods, and struct fields.
 - Every function name states verb plus object and reads correctly on its own, such as `SealActiveSegment`, `ValidatePayload`, or `ComputeCellHash`. If a reader needs the body or a comment to know what a function does, rename the function instead of commenting around the name.
@@ -41,7 +41,7 @@ PRD 001 sets hard first-release limits — standard library only, at most 30 exp
 - Standard library only: `go.mod` carries no `require` directives, and adding a dependency is a PRD change first (NFR-001).
 - Persist exactly one JSON value per line, hash payload bytes exactly as stored and never re-encoded, and never rewrite a sealed segment or an acknowledged cell in place.
 - A durable append is acknowledged only after its records are durable; seal limits default to 2049 payload cells and 16 MiB unless `Options` overrides them.
-- Respect the first-release limits when adding code: count exports through `go doc -all .` and keep every source file at or under 600 lines.
+- Respect the first-release limits when adding code: count top-level exported declarations (types, functions, and methods; struct fields excluded) through `go doc -all .` and keep every source file at or under 600 lines.
 - Tests carry behavior in their names: integration tests live under `test/`, white-box tests may sit beside their source files, and a task's FR id goes in the test or benchmark name where auditability requires it, never in a comment.
 - Examples use only the public API.
 - Documentation uses ATX `#` headings, bullet points, and no tables.
@@ -53,7 +53,7 @@ The specs are the source of truth, the task graph in `specs/tasks/T01-dsess-mini
 - Read `specs/SPECS.md`, PRD 001, and the assigned task before writing code, and respect each task's `dependsOn` order.
 - A change to a PRD requirement propagates into the task files listed under that PRD in the same change.
 - Name branches and artifacts `NNN-slug` so the number and slug match across `specs/prd/`, `specs/tasks/`, and the branch, per `specs/SPECS.md`.
-- Update the owning task and PRD frontmatter status and `updatedAt` in the same change, and use only the status vocabulary in `specs/SPECS.md`: `draft`, `pending`, `in-review`, `complete`, `canceled`.
+- Update the owning task and PRD frontmatter status and `updatedAt` in the same change, and use only the status vocabulary in `specs/SPECS.md`: `draft`, `pending`, `complete`, `canceled`.
 - Mark a task `complete` only after its goals are verified by a command from the Command section plus the commenting audit in the Code Guideline section.
 - No CI workflow, merge gate, or commit convention exists in the repository yet, so the local gate is `gofmt -l .` reporting nothing, `go vet ./...` passing, and `go test ./...` passing; do not claim a CI gate that is not there.
 - Never do these unasked: force pushes, history rewrites, deploys or releases, commit or push, Go version bumps, dependency additions, or PRD requirement changes.

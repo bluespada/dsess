@@ -14,7 +14,7 @@ specs/
 └── decisions/               one decision record per decision
 ```
 
-Directories are created when the first artifact of that kind lands; today only this document exists.
+Directories are created when the first artifact of that kind lands. `prd/` and `tasks/` exist; `DESIGNS.md` and `designs/` are not yet created.
 
 ## Numbering and naming
 
@@ -27,7 +27,7 @@ Directories are created when the first artifact of that kind lands; today only t
 ## Frontmatter rules
 
 - PRD carries: name, description, status, tasks, authored, createdAt, updatedAt.
-- Task file carries: name, description, content, status, dependsOn, goals, authored, reviewer, createdAt, updatedAt.
+- Task file carries: name, description, content, status, dependsOn, goals, authored, createdAt, updatedAt.
 - Decision record carries: name, description, status, authored, createdAt, updatedAt.
 - Design docs and SPECS.md carry no frontmatter.
 - Timestamps are ISO-8601 UTC. `createdAt` is written once, `updatedAt` moves on every write.
@@ -37,8 +37,7 @@ Directories are created when the first artifact of that kind lands; today only t
 
 - `draft` — written, not settled.
 - `pending` — settled, awaiting or undergoing work.
-- `in-review` — PR open with a reviewer assigned; owned by the reviewer gate.
-- `complete` — done and verified against its own criteria plus reviewer LGTM.
+- `complete` — done and verified against its own criteria.
 - `canceled` — will not be done; the reason is recorded.
 
 ## Open conventions
