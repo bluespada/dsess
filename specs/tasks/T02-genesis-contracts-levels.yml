@@ -1,0 +1,268 @@
+- name: BLAKE3 hash format v2
+  description: Replace SHA-256 cell and segment digests with domain-separated BLAKE3.
+  content: |
+    Satisfies: FR-007, FR-008, NFR-001
+
+    Owns cell.go hashing and segment.go digest helpers. Adds the pinned
+    lukechampine.com/blake3 dependency. ComputeCellHash derives a 32-byte
+    digest with a derive-key context and length-prefixed fields for id,
+    parent, seq, timestamp, kind, deps, consumes, and raw payload.
+    Segment leaf and node digests use separate derive-key contexts.
+    Genesis payload records the BLAKE3 format era so older stores are
+    distinguished at open. Golden vectors pin cell and segment outputs.
+  status: complete
+  dependsOn: []
+  goals:
+    - Golden vectors for cell hash and segment leaf digest match stored literals
+    - Two cells differing only at field boundaries produce different hashes
+    - go.mod lists only the main module plus lukechampine.com/blake3
+    - go test ./... passes
+  authored:
+    - bluespada
+  createdAt: 2026-12-10T10:27:53Z
+  updatedAt: 2026-12-10T10:39:01Z
+
+- name: Genesis contract canonicalization
+  description: Declare kind contracts in open options and derive canonical genesis metadata.
+  content: |
+    Satisfies: FR-001, FR-002, FR-005
+
+    Owns the new contract.go canonicalization path and the Contract type.
+    Contract carries name, version, prototype, and optional verifier.
+    Canonicalization adds builtin contracts, sorts by kind name, derives
+    field metadata from struct prototypes (exported JSON fields, embedded
+    flattening, dash-tagged fields skipped, duplicate JSON names rejected, nil or
+    non-struct prototypes rejected), computes contract hashes, and stores
+    the sorted set for the genesis payload. Open options carry the contract
+    list, and post-open kind registration is removed.
+  status: complete
+  dependsOn:
+    - BLAKE3 hash format v2
+  goals:
+    - Contract hash is stable across declaration order and changes with field type or version
+    - Duplicate names, reserved names, version zero, and invalid prototypes are rejected
+    - A fresh genesis record lists every declared contract in canonical order
+    - go test ./... passes
+  authored:
+    - bluespada
+  createdAt: 2026-12-10T10:27:53Z
+  updatedAt: 2026-12-10T10:44:31Z
+
+- name: Genesis validation gate in Open
+  description: Compare supplied contracts with stored genesis before any recovery write.
+  content: |
+    Satisfies: FR-003, FR-004
+
+    Owns the Open preflight path in db.go and load.go plus the read-only
+    ValidateGenesisContracts operation. The existing-store path acquires
+    the writer lock, reads seq 0 without truncating anything, compares
+    canonical contracts against the genesis or latest fork header, and
+    on mismatch returns an error wrapping ErrKindGenesisMismatch with
+    the store unchanged. A pre-contract SHA-256 genesis fails with a
+    format-era error directing recreation in a new store. The preflight
+    operation performs the same comparison without the writer lock or
+    mutations and accepts well-formed contracts for a fresh path.
+  status: complete
+  dependsOn:
+    - Genesis contract canonicalization
+  goals:
+    - Reopen with changed version, field, missing kind, or extra kind matches ErrKindGenesisMismatch via errors.Is
+    - Store files are byte-identical after a rejected open
+    - Preflight on a fresh path returns nil and creates no files
+    - A pre-contract SHA-256 store fails open with a format-era error and no files changed
+    - go test ./... passes
+  authored:
+    - bluespada
+  createdAt: 2026-12-10T10:27:53Z
+  updatedAt: 2026-12-10T10:48:09Z
+
+- name: UUIDv7 level filenames
+  description: Name level JSONL files by Google UUIDv7 level id instead of sequence number.
+  content: |
+    Satisfies: FR-009, NFR-001
+
+    Owns segment filename generation in segment.go and active segment
+    resolution in load.go. Adds the pinned github.com/google/uuid
+    dependency. Each new segment file is named by a fresh UUIDv7 level
+    id, active and sealed copies keep the same basename, and manifest
+    order remains authoritative for load sequencing. Pre-contract stores
+    never reach filename resolution because the genesis gate rejects
+    their format era first.
+  status: complete
+  dependsOn:
+    - BLAKE3 hash format v2
+    - Genesis validation gate in Open
+  goals:
+    - New segment files match a UUIDv7 filename pattern and end in .jsonl
+    - Reopen loads segments in manifest order even when filenames sort differently
+    - go.mod lists only the main module plus the two allowed dependencies
+    - go test ./... passes
+  authored:
+    - bluespada
+  createdAt: 2026-12-10T10:27:53Z
+  updatedAt: 2026-12-10T10:52:01Z
+
+- name: Reserved kinds and public Consume
+  description: Reserve internal kinds from generic append and add the public consume operation.
+  content: |
+    Satisfies: FR-013, FR-014
+
+    Owns the internal append path in append.go and the new consume.go.
+    Generic Append and AppendBatch reject genesis, kv.set, kv.delete,
+    position, and consume kinds. Key-value writes, Rewind, and the new
+    Consume method use the internal path. Consume appends a consume
+    cell listing the target ref, reusing exactly-once validation, and a
+    post-commit seal failure returns the committed ref with the error.
+  status: complete
+  dependsOn:
+    - Genesis contract canonicalization
+  goals:
+    - Generic append of every reserved kind is rejected and indexes nothing
+    - Consume settles a ref once and a second consume fails
+    - Set, Delete, and Rewind still work through the internal path
+    - go test ./... passes
+  authored:
+    - bluespada
+  createdAt: 2026-12-10T10:27:53Z
+  updatedAt: 2026-12-10T10:55:57Z
+
+- name: Payload contract conformance
+  description: Validate appended and loaded payloads against contracted field metadata.
+  content: |
+    Satisfies: FR-006
+
+    Owns payload checks in append.go batch validation and load.go cell
+    indexing. A contracted payload must be a JSON object whose present
+    fields are known, whose required fields are present, whose null
+    values occur only in nullable fields, and whose values decode into
+    the registered prototype without unknown fields. Rejection happens
+    before commit on append and fails open on load for committed cells.
+  status: complete
+  dependsOn:
+    - Genesis contract canonicalization
+    - Genesis validation gate in Open
+    - Reserved kinds and public Consume
+  goals:
+    - Missing required, null into non-nullable, unknown key, and wrong type payloads are rejected with leaf unchanged
+    - A conforming payload appends and reads back equal bytes
+    - A committed cell violating its contract fails open
+    - go test ./... passes
+  authored:
+    - bluespada
+  createdAt: 2026-12-10T10:27:53Z
+  updatedAt: 2026-12-10T10:59:54Z
+
+- name: Consumed-aware Get and Find options
+  description: Exclude consumed dead records from Get and Find unless the caller opts in.
+  content: |
+    Satisfies: FR-016
+
+    Owns read options in kv.go and find.go. Consume marks records dead
+    (the caller-run delete and compaction signal), and Get and Find
+    exclude consumed records by default. An include-consumed option on
+    both operations returns them for audit and rewound-branch reads.
+    Iter history behavior is unchanged.
+  status: complete
+  dependsOn:
+    - Reserved kinds and public Consume
+  goals:
+    - Get reports a consumed key absent by default and returns it with the include option
+    - Find excludes consumed hits by default and includes them with the option
+    - Unconsumed reads are unchanged
+    - go test ./... passes
+  authored:
+    - bluespada
+  createdAt: 2026-12-10T10:27:53Z
+  updatedAt: 2026-12-10T11:04:34Z
+
+- name: Fork levels with contract snapshots
+  description: Fork seals the segment and starts a UUID-named level with validated replacement or snapshot contracts.
+  content: |
+    Satisfies: FR-010, FR-011, FR-012
+
+    Owns fork operations in segment.go and tree.go. Fork seals the
+    active segment, appends a manifest fork edit, opens a new UUIDv7
+    level file, writes a non-cell fork header carrying level id, source
+    ref, source seq, and contracts, then sets the leaf to the source.
+    The header contracts are the validated replacement set when the
+    caller supplies one, and the snapshot effective at the source when
+    the selection is empty. ForkLeaf forks at the current leaf with
+    the same selection rule. Rewind keeps appending position cells
+    inside the current level file and is covered by regression tests.
+  status: complete
+  dependsOn:
+    - Genesis contract canonicalization
+    - Genesis validation gate in Open
+    - UUIDv7 level filenames
+  goals:
+    - Fork creates exactly one new level file with a fork header and sets the leaf to the source
+    - Fork with replacement contracts records and validates the new set, and empty selection records the source snapshot
+    - ForkLeaf forks at the current leaf without a ref argument
+    - Rewind creates no new file and no fork header
+    - Reopen replays fork headers and keeps sequence contiguity
+    - go test ./... passes
+  authored:
+    - bluespada
+  createdAt: 2026-12-10T10:27:53Z
+  updatedAt: 2026-12-10T11:09:34Z
+
+- name: Unified failure.go error sentinels
+  description: Move every failure identity into failure.go as coarse errors.Is sentinels.
+  content: |
+    Satisfies: FR-015, FR-017, NFR-002
+
+    Owns failure.go and every error creation site. Sentinels are coarse
+    umbrellas (closed, invalid input, already consumed, kind not
+    registered, genesis mismatch, verifier rejected, corrupt store,
+    seal failed, store IO, marshal failed, plus any consolidation the
+    export budget requires) with per-site detail kept in wrapped
+    messages. Passthroughs stay unwrapped, verifier errors keep the
+    caller error wrapped, underlying OS errors stay wrapped, and the
+    corrupt-store class stays distinct from torn-tail discard. The five
+    db is closed test assertions move to errors.Is. Set and Delete
+    check the closed state before their own input checks.
+  status: complete
+  dependsOn:
+    - BLAKE3 hash format v2
+    - Genesis contract canonicalization
+    - Genesis validation gate in Open
+    - UUIDv7 level filenames
+    - Reserved kinds and public Consume
+    - Payload contract conformance
+    - Consumed-aware Get and Find options
+    - Fork levels with contract snapshots
+  goals:
+    - Every production failure matches a failure.go sentinel via errors.Is
+    - Sealed corruption matches the corrupt-store sentinel while torn tails still open successfully
+    - Verifier rejection matches both the dsess sentinel and the caller error
+    - Exported declaration count from go doc is at or under the NFR-002 cap
+    - go test ./... passes
+  authored:
+    - bluespada
+  createdAt: 2026-12-10T10:27:53Z
+  updatedAt: 2026-12-10T11:13:55Z
+
+- name: Format v2 docs examples audit
+  description: Align README, examples, and release audit with format v2 behavior.
+  content: |
+    Satisfies: FR-001, FR-009, NFR-003, NFR-004, NFR-005
+
+    Owns README.md, examples/, and AUDIT.md. Documentation describes
+    genesis contracts, ErrKindGenesisMismatch, BLAKE3 hashing, UUIDv7
+    level filenames, fork versus rewind, public Consume, and the
+    single-goroutine contract as implemented. Examples declare
+    contracts in open options and demonstrate fork, consume-as-delete,
+    and consumed-aware reads. The audit records module listing, export count, file
+    sizes, test timing, and benchmark results for the release.
+  status: complete
+  dependsOn:
+    - Unified failure.go error sentinels
+  goals:
+    - Every README example compiles against the implemented API
+    - go run ./examples/todo and go run ./examples/edge-cases exit zero
+    - gofmt -l . reports nothing and go vet ./... passes
+    - AUDIT.md records module, export, size, test, and benchmark gate results
+  authored:
+    - bluespada
+  createdAt: 2026-12-10T10:27:53Z
+  updatedAt: 2026-12-10T11:17:14Z

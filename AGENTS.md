@@ -1,6 +1,6 @@
 # AGENTS.md
 
-Dsess is a minimal embeddable Go library (module `github.com/bluespada/dsess`) that stores an append-only tree of immutable JSON cells and exposes Set, Get, and Find, durable as JSONL segments or in memory. The requirements live in `specs/prd/001-dsess-minimal-library.md` and the conventions in `specs/SPECS.md`; no library code exists yet.
+Dsess is a minimal embeddable Go library (module `github.com/bluespada/dsess`) that stores an append-only tree of immutable JSON cells and exposes Set, Get, and Find, durable as JSONL segments or in memory. The requirements live in `specs/prd/001-dsess-minimal-library.md` and the conventions in `specs/SPECS.md`.
 
 - What this file is for: it tells a coding agent how to work in this repository, and it changes with the repository.
 
@@ -15,7 +15,7 @@ No Makefile, task runner, CI workflow, or linter configuration exists yet, so th
 - Format every Go file: `gofmt -w .`
 - List files needing formatting (no output means clean): `gofmt -l .`
 - Render the exported API and its GoDoc: `go doc -all .`
-- List modules (must show only the main module): `go list -m all`
+- List modules (main module plus only the allowed pinned dependencies in `specs/SPECS.md`; none until the BLAKE3/UUID migration lands): `go list -m all`
 - Run benchmarks wherever they land: `go test -run '^$' -bench . -benchmem ./...`
 
 ## Code Guideline
@@ -36,9 +36,9 @@ PRD 001 sets hard first-release limits — standard library only, at most 30 top
 - Inline comments inside a function body are allowed only where the code is too complex for its names and structure to carry alone: a hash or Merkle input layout, lock and `fsync` ordering, a torn-tail recovery boundary, or a sequence contiguity invariant. Keep each inline comment to one short line naming the technical step or invariant it marks — what executes there, not why the design chose it — and delete it when the step is simplified or renamed.
 - If a function needs more than three inline comments, extract helpers with self-explanatory names rather than adding a comment block.
 - Before finishing any change, audit the diff for `//`: every comment line is an exported GoDoc comment, the single package comment, a required toolchain directive, or a qualifying inline complexity comment. Anything else is deleted or moved to a spec, task, decision, or commit message.
-- Library code lives in the root package `dsess`, split by responsibility as the tasks specify (`cell.go`, `db.go`, `append.go`, `segment.go`, `load.go`, `tree.go`, `kv.go`, `find.go`, `lock.go`). The minimal version has no subpackages, no storage interface, and no driver type.
+- Library code lives in the root package `dsess`, split by responsibility as the tasks specify (`cell.go`, `db.go`, `append.go`, `segment.go`, `load.go`, `tree.go`, `kv.go`, `find.go`, `lock.go`, `contract.go`, `genesis.go`, `failure.go`, `fork.go`, `consume.go`). The minimal version has no subpackages, no storage interface, and no driver type.
 - Format with `gofmt` and pass `go vet ./...`. No formatter or linter config exists yet; do not invent one inside an unrelated change.
-- Standard library only: `go.mod` carries no `require` directives, and adding a dependency is a PRD change first (NFR-001).
+- Dependencies are limited to the allowed external modules in `specs/SPECS.md` (`lukechampine.com/blake3` and `github.com/google/uuid`, pinned when adopted); no other `require` directives, and adding one is a spec change first.
 - Persist exactly one JSON value per line, hash payload bytes exactly as stored and never re-encoded, and never rewrite a sealed segment or an acknowledged cell in place.
 - A durable append is acknowledged only after its records are durable; seal limits default to 2049 payload cells and 16 MiB unless `Options` overrides them.
 - Respect the first-release limits when adding code: count top-level exported declarations (types, functions, and methods; struct fields excluded) through `go doc -all .` and keep every source file at or under 600 lines.
