@@ -9,7 +9,40 @@ import (
 	"testing"
 )
 
-func TestSealActiveSegmentWritesTrailerManifestAndIndex_FR006_FR028(t *testing.T) {
+func countSegmentFilesForTest(t *testing.T, storeDir string) int {
+	t.Helper()
+	entries, err := os.ReadDir(filepath.Join(storeDir, "segments"))
+	if err != nil {
+		t.Fatalf("read segments directory: %v", err)
+	}
+	count := 0
+	for _, entry := range entries {
+		if entry.IsDir() {
+			continue
+		}
+		if strings.HasPrefix(entry.Name(), "seg-") {
+			count++
+		}
+	}
+	return count
+}
+
+func firstSegmentFileForTest(t *testing.T, storeDir string) string {
+	t.Helper()
+	entries, err := os.ReadDir(filepath.Join(storeDir, "segments"))
+	if err != nil {
+		t.Fatalf("read segments directory: %v", err)
+	}
+	for _, entry := range entries {
+		if strings.HasPrefix(entry.Name(), "seg-") {
+			return entry.Name()
+		}
+	}
+	t.Fatal("no segment file found")
+	return ""
+}
+
+func TestSealActiveSegmentWritesTrailerAndManifest_FR006_FR028(t *testing.T) {
 	storeDir := t.TempDir()
 	db := openDurableDBForTest(t, storeDir, nil)
 	appendKVSetCell(t, db, `{"k":"a","v":1}`)
@@ -17,11 +50,11 @@ func TestSealActiveSegmentWritesTrailerManifestAndIndex_FR006_FR028(t *testing.T
 	if err := db.SealActiveSegment(); err != nil {
 		t.Fatalf("SealActiveSegment: %v", err)
 	}
-	if len(db.segments) != 1 {
-		t.Fatalf("segment count = %d, want 1", len(db.segments))
+	if countSegmentFilesForTest(t, storeDir) != 1 {
+		t.Fatal("segment file count = 1 wanted, got different count")
 	}
-	record := db.segments[0]
-	segmentBytes, err := os.ReadFile(filepath.Join(storeDir, "segments", record.file))
+	segmentName := firstSegmentFileForTest(t, storeDir)
+	segmentBytes, err := os.ReadFile(filepath.Join(storeDir, "segments", segmentName))
 	if err != nil {
 		t.Fatalf("read segment: %v", err)
 	}
@@ -33,28 +66,21 @@ func TestSealActiveSegmentWritesTrailerManifestAndIndex_FR006_FR028(t *testing.T
 	if err := json.Unmarshal(lines[len(lines)-1], &trailer); err != nil {
 		t.Fatalf("parse trailer: %v", err)
 	}
-	if trailer.Type != "seal" || trailer.Cells != 3 || trailer.MerkleRoot != record.root || trailer.PrevSeal != "" {
+	if trailer.Type != "seal" || trailer.Cells != 3 || trailer.MerkleRoot == "" || trailer.PrevSeal != "" {
 		t.Fatalf("unexpected trailer: %+v", trailer)
 	}
 	manifestBytes, err := os.ReadFile(filepath.Join(storeDir, "MANIFEST-000001.jsonl"))
 	if err != nil {
 		t.Fatalf("read MANIFEST: %v", err)
 	}
-	if !bytes.Contains(manifestBytes, []byte(record.root)) {
+	if !bytes.Contains(manifestBytes, []byte(trailer.MerkleRoot)) {
 		t.Fatal("MANIFEST does not contain the segment root")
-	}
-	idxBytes, err := os.ReadFile(filepath.Join(storeDir, "segments", strings.TrimSuffix(record.file, ".jsonl")+".idx.jsonl"))
-	if err != nil {
-		t.Fatalf("read idx: %v", err)
-	}
-	if len(splitNonEmptyLines(idxBytes)) != 3 {
-		t.Fatalf("idx line count = %d, want 3", len(splitNonEmptyLines(idxBytes)))
 	}
 	if err := db.SealActiveSegment(); err != nil {
 		t.Fatalf("second SealActiveSegment: %v", err)
 	}
-	if len(db.segments) != 1 {
-		t.Fatalf("segment count after empty seal = %d, want 1", len(db.segments))
+	if countSegmentFilesForTest(t, storeDir) != 1 {
+		t.Fatal("segment file count after empty seal changed from 1")
 	}
 	if err := db.Close(); err != nil {
 		t.Fatalf("Close: %v", err)
@@ -90,11 +116,11 @@ func TestOpenDetectsTamperedSealedLine_FR028(t *testing.T) {
 	if err := db.SealActiveSegment(); err != nil {
 		t.Fatalf("SealActiveSegment: %v", err)
 	}
-	record := db.segments[0]
+	segmentName := firstSegmentFileForTest(t, storeDir)
 	if err := db.Close(); err != nil {
 		t.Fatalf("Close: %v", err)
 	}
-	segmentPath := filepath.Join(storeDir, "segments", record.file)
+	segmentPath := filepath.Join(storeDir, "segments", segmentName)
 	segmentBytes, err := os.ReadFile(segmentPath)
 	if err != nil {
 		t.Fatalf("read segment: %v", err)

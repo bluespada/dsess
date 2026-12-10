@@ -26,7 +26,7 @@ func TestOpenAfterCloseSucceeds_FR030(t *testing.T) {
 }
 
 func activeSegmentPathForTest(storeDir string, seqLo int64) string {
-	return filepath.Join(storeDir, "active", segmentFileName(seqLo))
+	return filepath.Join(storeDir, "active", formatSegmentFileName(seqLo))
 }
 
 func appendRawBytesForTest(t *testing.T, path string, rawBytes []byte) {

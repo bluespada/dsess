@@ -26,7 +26,13 @@ type kvViewEntry struct {
 	deleted bool
 }
 
-// Set appends a kv.set cell holding value under key as a child of the current leaf and returns its ref. Set returns an error for an empty key, an invalid JSON value, or a closed DB.
+type kvParsedCell struct {
+	key     string
+	value   json.RawMessage
+	deleted bool
+}
+
+// Set appends a kv.set cell holding value under key as a child of the current leaf and returns its ref. Set returns an error for an empty key, an invalid JSON value, a closed DB, or a sealing failure after a durable commit.
 func (db *DB) Set(key string, value json.RawMessage) (Ref, error) {
 	if key == "" {
 		return "", errors.New("key must not be empty")
@@ -56,30 +62,46 @@ func (db *DB) Get(key string) (json.RawMessage, bool, error) {
 }
 
 func applyKVCellToView(db *DB, cell *Cell) {
+	parsedCell, err := parseKVCell(db, cell)
+	if err != nil {
+		return
+	}
+	db.kvView[parsedCell.key] = kvViewEntry{value: parsedCell.value, deleted: parsedCell.deleted}
+}
+
+func parseKVCell(db *DB, cell *Cell) (kvParsedCell, error) {
+	if cachedCell, exists := db.kvCache[cell]; exists {
+		return cachedCell, nil
+	}
+	var parsedCell kvParsedCell
 	switch cell.Kind {
 	case kvSetKind:
 		var payload kvSetPayload
 		if err := json.Unmarshal(cell.Payload, &payload); err != nil {
-			return
+			return kvParsedCell{}, fmt.Errorf("parse kv.set cell %s: %w", cell.ID, err)
 		}
-		db.kvView[payload.Key] = kvViewEntry{value: copyPayloadBytes(payload.Value)}
+		parsedCell = kvParsedCell{key: payload.Key, value: payload.Value}
 	case kvDeleteKind:
 		var payload kvDeletePayload
 		if err := json.Unmarshal(cell.Payload, &payload); err != nil {
-			return
+			return kvParsedCell{}, fmt.Errorf("parse kv.delete cell %s: %w", cell.ID, err)
 		}
-		db.kvView[payload.Key] = kvViewEntry{deleted: true}
+		parsedCell = kvParsedCell{key: payload.Key, deleted: true}
+	default:
+		return kvParsedCell{}, fmt.Errorf("parse kv cell %s: kind %q is not a kv kind", cell.ID, cell.Kind)
 	}
+	db.kvCache[cell] = parsedCell
+	return parsedCell, nil
 }
 
 func rebuildKVView(db *DB) {
-	db.kvView = make(map[string]kvViewEntry)
-	for _, cell := range leafPathCells(db) {
+	clear(db.kvView)
+	for _, cell := range collectLeafPathCells(db) {
 		applyKVCellToView(db, cell)
 	}
 }
 
-// Delete appends a kv.delete tombstone cell for key under the current leaf and returns its ref. Delete returns an error for an empty key or a closed DB.
+// Delete appends a kv.delete tombstone cell for key under the current leaf and returns its ref. Delete returns an error for an empty key, a closed DB, or a sealing failure after a durable commit.
 func (db *DB) Delete(key string) (Ref, error) {
 	if key == "" {
 		return "", errors.New("key must not be empty")
@@ -99,12 +121,8 @@ func (db *DB) Iter(opts IterOptions) ([]*Cell, error) {
 		return nil, err
 	}
 	matchedCells := make([]*Cell, 0)
-	for _, cellID := range db.order {
-		cell := db.byID[cellID]
-		if cell.Kind != kvSetKind && cell.Kind != kvDeleteKind {
-			continue
-		}
-		key, err := readKVCellKey(cell)
+	for _, cell := range db.kvOrder {
+		key, err := readKVCellKey(db, cell)
 		if err != nil {
 			return nil, err
 		}
@@ -115,17 +133,10 @@ func (db *DB) Iter(opts IterOptions) ([]*Cell, error) {
 	return matchedCells, nil
 }
 
-func readKVCellKey(cell *Cell) (string, error) {
-	if cell.Kind == kvSetKind {
-		var payload kvSetPayload
-		if err := json.Unmarshal(cell.Payload, &payload); err != nil {
-			return "", fmt.Errorf("parse kv.set cell %s: %w", cell.ID, err)
-		}
-		return payload.Key, nil
+func readKVCellKey(db *DB, cell *Cell) (string, error) {
+	parsedCell, err := parseKVCell(db, cell)
+	if err != nil {
+		return "", err
 	}
-	var payload kvDeletePayload
-	if err := json.Unmarshal(cell.Payload, &payload); err != nil {
-		return "", fmt.Errorf("parse kv.delete cell %s: %w", cell.ID, err)
-	}
-	return payload.Key, nil
+	return parsedCell.key, nil
 }

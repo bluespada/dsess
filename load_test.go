@@ -20,7 +20,7 @@ func TestLoadQuarantinesOrphanCell_FR031(t *testing.T) {
 		t.Fatalf("write CURRENT: %v", err)
 	}
 	seedDB := createEmptyDB(true, storeDir, defaultSealCells, defaultSealBytes)
-	if err := appendManifestEdit(seedDB, manifestEdit{Type: "snapshot", Gen: 1}); err != nil {
+	if err := appendManifestEdit(seedDB, manifestEdit{Type: "snapshot"}); err != nil {
 		t.Fatalf("append manifest snapshot: %v", err)
 	}
 	genesisCell, err := createGenesisCell(defaultSealCells, defaultSealBytes)
@@ -63,7 +63,7 @@ func TestLoadRecoversIncompleteFreshInit_FR001(t *testing.T) {
 		t.Fatalf("mkdir active: %v", err)
 	}
 	seedDB := createEmptyDB(true, storeDir, defaultSealCells, defaultSealBytes)
-	if err := appendManifestEdit(seedDB, manifestEdit{Type: "snapshot", Gen: 1}); err != nil {
+	if err := appendManifestEdit(seedDB, manifestEdit{Type: "snapshot"}); err != nil {
 		t.Fatalf("append manifest snapshot: %v", err)
 	}
 	if err := os.WriteFile(activeSegmentPathForTest(storeDir, 0), []byte("partial"), 0o600); err != nil {

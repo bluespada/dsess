@@ -1,6 +1,7 @@
 package dsess
 
 import (
+	"bufio"
 	"bytes"
 	"crypto/sha256"
 	"encoding/hex"
@@ -10,14 +11,6 @@ import (
 	"path/filepath"
 	"sort"
 )
-
-type segmentRecord struct {
-	file  string
-	seqLo int64
-	seqHi int64
-	cells int
-	root  string
-}
 
 type segmentTrailer struct {
 	Type       string `json:"type"`
@@ -32,21 +25,12 @@ type segmentTrailer struct {
 
 type manifestEdit struct {
 	Type       string `json:"type"`
-	Gen        int    `json:"gen,omitempty"`
 	Segment    string `json:"segment,omitempty"`
 	SeqLo      int64  `json:"seqLo,omitempty"`
 	SeqHi      int64  `json:"seqHi,omitempty"`
 	Cells      int    `json:"cells,omitempty"`
 	Bytes      int64  `json:"bytes,omitempty"`
 	MerkleRoot string `json:"merkleRoot,omitempty"`
-	Idx        string `json:"idx,omitempty"`
-}
-
-type indexLine struct {
-	ID     string `json:"i"`
-	Seq    int64  `json:"s"`
-	Offset int64  `json:"o"`
-	Length int64  `json:"l"`
 }
 
 type commitMarker struct {
@@ -70,116 +54,122 @@ func sealActiveSegment(db *DB) error {
 	if len(sealedCells) == 0 {
 		return nil
 	}
-	lines := make([][]byte, 0, len(sealedCells))
-	var totalBytes int64
-	for _, cell := range sealedCells {
-		line, err := marshalCellLineBytes(cell)
-		if err != nil {
-			return err
-		}
-		lines = append(lines, line)
-		totalBytes += int64(len(line))
-	}
 	seqLo := sealedCells[0].Seq
 	seqHi := sealedCells[len(sealedCells)-1].Seq
-	segmentName := segmentFileName(seqLo)
-	root := computeSegmentRoot(lines)
-	trailer := segmentTrailer{
-		Type:       "seal",
-		Segment:    segmentName,
-		SeqLo:      seqLo,
-		SeqHi:      seqHi,
-		Cells:      len(lines),
-		Bytes:      totalBytes,
-		MerkleRoot: root,
-		PrevSeal:   db.prevSeal,
-	}
+	segmentName := formatSegmentFileName(seqLo)
+	var root string
 	if db.durable {
-		if err := writeSealedSegmentFiles(db, segmentName, lines, sealedCells, trailer); err != nil {
+		var err error
+		root, err = writeSealedSegment(db, segmentName, sealedCells, seqLo, seqHi)
+		if err != nil {
 			return err
 		}
 		if err := rotateActiveSegmentFile(db); err != nil {
 			return err
 		}
+	} else {
+		db.activeStartSeq = db.nextSeq
 	}
-	db.segments = append(db.segments, segmentRecord{file: segmentName, seqLo: seqLo, seqHi: seqHi, cells: len(lines), root: root})
 	db.prevSeal = root
-	db.activeStartSeq = db.nextSeq
 	db.activeBytes = 0
 	return nil
 }
 
 func collectSealCells(db *DB) []*Cell {
-	cellsBySeq := make(map[int64]*Cell)
-	for _, cellID := range db.order {
-		cell := db.byID[cellID]
-		if cell != nil && cell.Seq >= db.activeStartSeq {
-			cellsBySeq[cell.Seq] = cell
+	acceptedStart := sort.Search(len(db.order), func(index int) bool {
+		return db.byID[db.order[index]].Seq >= db.activeStartSeq
+	})
+	quarantinedStart := sort.Search(len(db.quarantined), func(index int) bool {
+		return db.quarantined[index].Seq >= db.activeStartSeq
+	})
+	cells := make([]*Cell, 0, (len(db.order)-acceptedStart)+(len(db.quarantined)-quarantinedStart))
+	acceptedIndex := acceptedStart
+	quarantinedIndex := quarantinedStart
+	for acceptedIndex < len(db.order) || quarantinedIndex < len(db.quarantined) {
+		switch {
+		case quarantinedIndex >= len(db.quarantined):
+			cells = append(cells, db.byID[db.order[acceptedIndex]])
+			acceptedIndex++
+		case acceptedIndex >= len(db.order):
+			cells = append(cells, db.quarantined[quarantinedIndex])
+			quarantinedIndex++
+		case db.byID[db.order[acceptedIndex]].Seq < db.quarantined[quarantinedIndex].Seq:
+			cells = append(cells, db.byID[db.order[acceptedIndex]])
+			acceptedIndex++
+		default:
+			cells = append(cells, db.quarantined[quarantinedIndex])
+			quarantinedIndex++
 		}
-	}
-	for _, cell := range db.quarantined {
-		if cell.Seq >= db.activeStartSeq {
-			cellsBySeq[cell.Seq] = cell
-		}
-	}
-	seqs := make([]int64, 0, len(cellsBySeq))
-	for seq := range cellsBySeq {
-		seqs = append(seqs, seq)
-	}
-	sort.Slice(seqs, func(i, j int) bool { return seqs[i] < seqs[j] })
-	cells := make([]*Cell, 0, len(seqs))
-	for _, seq := range seqs {
-		cells = append(cells, cellsBySeq[seq])
 	}
 	return cells
 }
 
-func writeSealedSegmentFiles(db *DB, segmentName string, lines [][]byte, sealedCells []*Cell, trailer segmentTrailer) error {
+func writeSealedSegment(db *DB, segmentName string, sealedCells []*Cell, seqLo int64, seqHi int64) (string, error) {
 	segmentsDir := filepath.Join(db.dir, "segments")
-	if err := os.MkdirAll(segmentsDir, 0o755); err != nil {
-		return fmt.Errorf("create segments directory: %w", err)
-	}
 	segmentPath := filepath.Join(segmentsDir, segmentName)
-	var segmentBuffer bytes.Buffer
-	for _, line := range lines {
-		segmentBuffer.Write(line)
+	segmentFile, err := os.OpenFile(segmentPath, os.O_CREATE|os.O_WRONLY|os.O_TRUNC, 0o600)
+	if err != nil {
+		return "", fmt.Errorf("create sealed segment: %w", err)
+	}
+	bufferedWriter := bufio.NewWriterSize(segmentFile, 64*1024)
+	digests := make([][32]byte, 0, len(sealedCells))
+	var totalBytes int64
+	for _, cell := range sealedCells {
+		line, err := marshalCellLineBytes(cell)
+		if err != nil {
+			segmentFile.Close()
+			return "", err
+		}
+		if _, err := bufferedWriter.Write(line); err != nil {
+			segmentFile.Close()
+			return "", fmt.Errorf("write sealed segment: %w", err)
+		}
+		digests = append(digests, hashLeafLine(line))
+		totalBytes += int64(len(line))
+	}
+	root := combineLeafDigests(digests)
+	trailer := segmentTrailer{
+		Type:       "seal",
+		Segment:    segmentName,
+		SeqLo:      seqLo,
+		SeqHi:      seqHi,
+		Cells:      len(sealedCells),
+		Bytes:      totalBytes,
+		MerkleRoot: root,
+		PrevSeal:   db.prevSeal,
 	}
 	trailerLine, err := json.Marshal(trailer)
 	if err != nil {
-		return fmt.Errorf("marshal segment trailer: %w", err)
+		segmentFile.Close()
+		return "", fmt.Errorf("marshal segment trailer: %w", err)
 	}
-	segmentBuffer.Write(trailerLine)
-	segmentBuffer.WriteByte('\n')
-	if err := writeFileSync(segmentPath, segmentBuffer.Bytes()); err != nil {
-		return err
+	if _, err := bufferedWriter.Write(append(trailerLine, '\n')); err != nil {
+		segmentFile.Close()
+		return "", fmt.Errorf("write segment trailer: %w", err)
 	}
-	idxName := segmentName[:len(segmentName)-len(".jsonl")] + ".idx.jsonl"
-	var idxBuffer bytes.Buffer
-	var offset int64
-	for index, cell := range sealedCells {
-		entryLine, err := json.Marshal(indexLine{ID: cell.ID, Seq: cell.Seq, Offset: offset, Length: int64(len(lines[index]))})
-		if err != nil {
-			return fmt.Errorf("marshal index line: %w", err)
-		}
-		idxBuffer.Write(entryLine)
-		idxBuffer.WriteByte('\n')
-		offset += int64(len(lines[index]))
+	if err := bufferedWriter.Flush(); err != nil {
+		segmentFile.Close()
+		return "", fmt.Errorf("flush sealed segment: %w", err)
 	}
-	if err := writeFileSync(filepath.Join(segmentsDir, idxName), idxBuffer.Bytes()); err != nil {
-		return err
+	if err := segmentFile.Sync(); err != nil {
+		segmentFile.Close()
+		return "", fmt.Errorf("sync sealed segment: %w", err)
+	}
+	if err := segmentFile.Close(); err != nil {
+		return "", fmt.Errorf("close sealed segment: %w", err)
 	}
 	if err := syncDirectoryPath(segmentsDir); err != nil {
-		return err
+		return "", err
 	}
-	edit := manifestEdit{Type: "seal", Segment: segmentName, SeqLo: trailer.SeqLo, SeqHi: trailer.SeqHi, Cells: trailer.Cells, Bytes: trailer.Bytes, MerkleRoot: trailer.MerkleRoot, Idx: idxName}
+	edit := manifestEdit{Type: "seal", Segment: segmentName, SeqLo: seqLo, SeqHi: seqHi, Cells: len(sealedCells), Bytes: totalBytes, MerkleRoot: root}
 	if err := appendManifestEdit(db, edit); err != nil {
-		return err
+		return "", err
 	}
-	return nil
+	return root, nil
 }
 
 func rotateActiveSegmentFile(db *DB) error {
-	previousPath := filepath.Join(db.dir, "active", segmentFileName(db.activeStartSeq))
+	previousPath := filepath.Join(db.dir, "active", formatSegmentFileName(db.activeStartSeq))
 	if db.activeFile != nil {
 		if err := db.activeFile.Close(); err != nil {
 			return fmt.Errorf("close sealed active segment: %w", err)
@@ -197,50 +187,43 @@ func rotateActiveSegmentFile(db *DB) error {
 }
 
 func marshalCellLineBytes(cell *Cell) ([]byte, error) {
-	type cellLineEnvelope struct {
-		ID          string `json:"id"`
-		ParentID    string `json:"parentId"`
-		Seq         int64  `json:"seq"`
-		Timestamp   string `json:"timestamp"`
-		Kind        string `json:"kind"`
-		Deps        []Ref  `json:"deps,omitempty"`
-		Consumes    []Ref  `json:"consumes,omitempty"`
-		ContentHash string `json:"contentHash"`
-	}
-	envelope := cellLineEnvelope{
-		ID:          cell.ID,
-		ParentID:    cell.ParentID,
-		Seq:         cell.Seq,
-		Timestamp:   cell.Timestamp.Format("2006-01-02T15:04:05.999999999Z07:00"),
-		Kind:        cell.Kind,
-		Deps:        cell.Deps,
-		Consumes:    cell.Consumes,
-		ContentHash: cell.ContentHash,
-	}
-	rawEnvelope, err := json.Marshal(envelope)
-	if err != nil {
-		return nil, fmt.Errorf("marshal cell envelope: %w", err)
-	}
+	type cellEnvelope Cell
 	payload := cell.Payload
 	if payload == nil {
 		payload = json.RawMessage("null")
 	}
-	line := make([]byte, 0, len(rawEnvelope)+len(payload)+16)
-	line = append(line, rawEnvelope[:len(rawEnvelope)-1]...)
-	line = append(line, []byte(",\"payload\":")...)
+	envelopeCell := cellEnvelope(*cell)
+	envelopeCell.Payload = json.RawMessage("null")
+	rawEnvelope, err := json.Marshal(envelopeCell)
+	if err != nil {
+		return nil, fmt.Errorf("marshal cell envelope: %w", err)
+	}
+	const nullPayloadField = `"payload":null`
+	fieldIndex := bytes.Index(rawEnvelope, []byte(nullPayloadField))
+	if fieldIndex < 0 {
+		return nil, fmt.Errorf("marshal cell envelope: payload field missing")
+	}
+	line := make([]byte, 0, len(rawEnvelope)+len(payload))
+	line = append(line, rawEnvelope[:fieldIndex]...)
+	line = append(line, []byte("\"payload\":")...)
 	line = append(line, payload...)
-	line = append(line, '}', '\n')
+	line = append(line, rawEnvelope[fieldIndex+len(nullPayloadField):]...)
+	line = append(line, '\n')
 	return line, nil
 }
 
 func computeSegmentRoot(lines [][]byte) string {
-	if len(lines) == 0 {
-		emptyHash := sha256.Sum256(nil)
-		return hex.EncodeToString(emptyHash[:])
-	}
 	digests := make([][32]byte, 0, len(lines))
 	for _, line := range lines {
 		digests = append(digests, hashLeafLine(line))
+	}
+	return combineLeafDigests(digests)
+}
+
+func combineLeafDigests(digests [][32]byte) string {
+	if len(digests) == 0 {
+		emptyHash := sha256.Sum256(nil)
+		return hex.EncodeToString(emptyHash[:])
 	}
 	for len(digests) > 1 {
 		nextLevel := make([][32]byte, 0, (len(digests)+1)/2)
@@ -274,7 +257,7 @@ func hashNodePair(left [32]byte, right [32]byte) [32]byte {
 	return digest
 }
 
-func segmentFileName(seqLo int64) string {
+func formatSegmentFileName(seqLo int64) string {
 	return fmt.Sprintf("seg-%020d.jsonl", seqLo)
 }
 

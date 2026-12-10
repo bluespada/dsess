@@ -64,7 +64,7 @@
   content: |
     Satisfies: FR-002
 
-    Add OpenMemory in db.go returning a DB whose append path skips all file writes through a single durable flag on the DB struct. The in-memory indexes (by id, children, seq order, leaf) are the primary state in this mode and stay the primary state in durable mode in this version. Close discards everything. No driver type and no storage interface in this task.
+    Add OpenMemory in db.go returning a DB whose append path skips all file writes through a single durable flag on the DB struct. The in-memory indexes (by id, seq order, leaf) are the primary state in this mode and stay the primary state in durable mode in this version. Close discards everything. No driver type and no storage interface in this task.
   status: complete
   dependsOn:
     - Core envelope genesis and content hash
@@ -156,7 +156,7 @@
   content: |
     Satisfies: FR-006, FR-028
 
-    In segment.go, sealing writes the active cells as one segment file of JSON lines ending with a seal trailer line carrying cell count, byte count, seq range, Merkle root over the raw cell lines with domain separation, and the previous seal hash. Alongside it, write an idx.jsonl offset index with one short-key line per cell (id, seq, offset, length), then append the seal edit to MANIFEST and update CURRENT by rename. Verification recomputes every sealed segment root on open and compares it with the trailer and MANIFEST entries, so a tampered sealed line fails the open.
+    In segment.go, sealing writes the active cells as one segment file of JSON lines ending with a seal trailer line carrying cell count, byte count, seq range, Merkle root over the raw cell lines with domain separation, and the previous seal hash, then appends the seal edit to MANIFEST and updates CURRENT by rename. Verification recomputes every sealed segment root on open and compares it with the trailer and MANIFEST entries, so a tampered sealed line fails the open.
   status: complete
   dependsOn:
     - Seal options and defaults

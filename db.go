@@ -21,7 +21,6 @@ type DB struct {
 	sealCells int
 	sealBytes int64
 	byID      map[string]*Cell
-	children  map[string][]string
 	order     []string
 	leaf      string
 	nextSeq   int64
@@ -34,10 +33,12 @@ type DB struct {
 	activeStartSeq int64
 	activeBytes    int64
 	prevSeal       string
-	segments       []segmentRecord
 	sealErr        error
 	quarantined    []*Cell
 	kvView         map[string]kvViewEntry
+	kvCache        map[*Cell]kvParsedCell
+	kvOrder        []*Cell
+	dirtyActive    bool
 }
 
 // VerifyFunc decides whether a candidate cell may be appended under a kind. A nil VerifyFunc accepts every candidate cell.
@@ -67,7 +68,17 @@ func Open(dir string, opts *Options) (*DB, error) {
 
 // OpenMemory returns an in-memory DB with durable disabled and seal limits resolved from opts. OpenMemory writes no files.
 func OpenMemory(opts *Options) (*DB, error) {
-	return createDB(false, "", opts)
+	sealCells, sealBytes, err := resolveSealLimits(opts)
+	if err != nil {
+		return nil, err
+	}
+	db := createEmptyDB(false, "", sealCells, sealBytes)
+	genesisCell, err := createGenesisCell(sealCells, sealBytes)
+	if err != nil {
+		return nil, err
+	}
+	indexCellAndAdvanceLeaf(db, genesisCell)
+	return db, nil
 }
 
 // Close closes the DB. A durable DB syncs and closes its files and releases the writer lock. Close returns nil on every repeated call.
@@ -81,13 +92,6 @@ func (db *DB) Close() error {
 	if db.durable {
 		return db.closeDurableFiles()
 	}
-	db.byID = make(map[string]*Cell)
-	db.children = make(map[string][]string)
-	db.order = nil
-	db.consumed = make(map[string]bool)
-	db.leaf = ""
-	db.nextSeq = 0
-	db.kvView = make(map[string]kvViewEntry)
 	return nil
 }
 
@@ -108,21 +112,6 @@ func (db *DB) RegisterKind(name string, verify VerifyFunc) error {
 	return nil
 }
 
-func createDB(durable bool, dir string, opts *Options) (*DB, error) {
-	sealCells, sealBytes, err := resolveSealLimits(opts)
-	if err != nil {
-		return nil, err
-	}
-	db := createEmptyDB(durable, dir, sealCells, sealBytes)
-	genesisCell, err := createGenesisCell(sealCells, sealBytes)
-	if err != nil {
-		return nil, err
-	}
-	indexCell(db, genesisCell)
-	db.activeStartSeq = 0
-	return db, nil
-}
-
 func createEmptyDB(durable bool, dir string, sealCells int, sealBytes int64) *DB {
 	db := &DB{
 		durable:   durable,
@@ -130,10 +119,10 @@ func createEmptyDB(durable bool, dir string, sealCells int, sealBytes int64) *DB
 		sealCells: sealCells,
 		sealBytes: sealBytes,
 		byID:      make(map[string]*Cell),
-		children:  make(map[string][]string),
 		kinds:     make(map[string]VerifyFunc),
 		consumed:  make(map[string]bool),
 		kvView:    make(map[string]kvViewEntry),
+		kvCache:   make(map[*Cell]kvParsedCell),
 	}
 	seedBuiltinKinds(db.kinds)
 	return db
@@ -153,8 +142,11 @@ func (db *DB) releaseStoreFiles() {
 func (db *DB) closeDurableFiles() error {
 	var closeErr error
 	if db.activeFile != nil {
-		if err := db.activeFile.Sync(); err != nil && closeErr == nil {
-			closeErr = err
+		if db.dirtyActive {
+			if err := db.activeFile.Sync(); err != nil && closeErr == nil {
+				closeErr = err
+			}
+			db.dirtyActive = false
 		}
 		if err := db.activeFile.Close(); err != nil && closeErr == nil {
 			closeErr = err
@@ -171,6 +163,8 @@ func (db *DB) closeDurableFiles() error {
 		return fmt.Errorf("close durable files: %w", closeErr)
 	}
 	db.quarantined = nil
+	db.kvCache = nil
+	db.kvOrder = nil
 	return nil
 }
 

@@ -9,6 +9,7 @@ import (
 	"encoding/json"
 	"fmt"
 	"strconv"
+	"strings"
 	"time"
 )
 
@@ -40,20 +41,31 @@ type genesisPayload struct {
 	SealBytes int64 `json:"sealBytes"`
 }
 
-// ComputeCellHash returns the hex SHA-256 digest over the dsess-cell-v1 domain prefix, ID, ParentID, decimal Seq, Kind, and raw Payload bytes.
+// ComputeCellHash returns the hex SHA-256 digest over the dsess-cell-v1 domain prefix, ID, ParentID, decimal Seq, Timestamp, Kind, comma-joined Deps and Consumes, and raw Payload bytes. ComputeCellHash returns an empty string for a nil cell.
 func ComputeCellHash(cell *Cell) string {
 	if cell == nil {
 		return ""
 	}
 	hashState := sha256.New()
-	// hash input: domain prefix, id, parentId, decimal seq, kind, raw payload bytes
+	// hash input: domain prefix, id, parentId, decimal seq, timestamp, kind, deps, consumes, raw payload bytes
 	hashState.Write([]byte("dsess-cell-v1\x00"))
 	hashState.Write([]byte(cell.ID))
 	hashState.Write([]byte(cell.ParentID))
 	hashState.Write([]byte(strconv.FormatInt(cell.Seq, 10)))
+	hashState.Write([]byte(cell.Timestamp.Format(time.RFC3339Nano)))
 	hashState.Write([]byte(cell.Kind))
+	hashState.Write([]byte(joinRefStrings(cell.Deps)))
+	hashState.Write([]byte(joinRefStrings(cell.Consumes)))
 	hashState.Write(cell.Payload)
 	return hex.EncodeToString(hashState.Sum(nil))
+}
+
+func joinRefStrings(refs []Ref) string {
+	names := make([]string, 0, len(refs))
+	for _, ref := range refs {
+		names = append(names, string(ref))
+	}
+	return strings.Join(names, ",")
 }
 
 func mintCellID() (string, error) {

@@ -3,14 +3,14 @@ package dsess
 import (
 	"encoding/json"
 	"fmt"
-	"time"
+	"slices"
 )
 
 type positionPayload struct {
 	Leaf string `json:"leaf"`
 }
 
-// Rewind moves the leaf to ref and records the move as a position cell under the current leaf. Rewind returns an error when ref does not exist or the DB is closed. Rewinding to the current leaf writes no cell.
+// Rewind moves the leaf to ref and records the move as a position cell under the current leaf. Rewind returns an error when ref does not exist, the DB is closed, or a previous sealing failure is pending. Rewinding to the current leaf writes no cell.
 func (db *DB) Rewind(ref Ref) error {
 	db.mu.Lock()
 	defer db.mu.Unlock()
@@ -31,21 +31,14 @@ func (db *DB) Rewind(ref Ref) error {
 	if err != nil {
 		return fmt.Errorf("marshal position payload: %w", err)
 	}
-	cellID, err := mintUniqueCellID(db, map[string]bool{})
+	candidateCells, err := buildCandidateCells(db, []CellInput{{Kind: positionKind, Payload: payload}})
 	if err != nil {
 		return err
 	}
-	positionCell := &Cell{
-		ID:        cellID,
-		ParentID:  db.leaf,
-		Seq:       db.nextSeq,
-		Timestamp: time.Now().UTC(),
-		Kind:      positionKind,
-		Payload:   payload,
-	}
-	positionCell.ContentHash = ComputeCellHash(positionCell)
-	candidateCells := []*Cell{positionCell}
 	if err := validateCandidateBatch(db, candidateCells); err != nil {
+		return err
+	}
+	if err := runKindVerifiers(db, candidateCells); err != nil {
 		return err
 	}
 	_, commitErr := commitAndIndexCells(db, candidateCells)
@@ -55,36 +48,35 @@ func (db *DB) Rewind(ref Ref) error {
 }
 
 func restoreLeafPosition(db *DB) {
-	for index := len(db.order) - 1; index >= 0; index-- {
-		cell := db.byID[db.order[index]]
-		if cell == nil || cell.Kind != positionKind {
+	for _, cellID := range db.order {
+		cell := db.byID[cellID]
+		if cell == nil {
 			continue
 		}
-		var payload positionPayload
-		if err := json.Unmarshal(cell.Payload, &payload); err != nil {
-			continue
+		if cell.Kind == positionKind {
+			var payload positionPayload
+			if err := json.Unmarshal(cell.Payload, &payload); err == nil {
+				if _, exists := db.byID[payload.Leaf]; exists {
+					db.leaf = payload.Leaf
+					continue
+				}
+			}
 		}
-		if _, exists := db.byID[payload.Leaf]; exists {
-			db.leaf = payload.Leaf
-			return
-		}
+		db.leaf = cell.ID
 	}
 }
 
-func leafPathCells(db *DB) []*Cell {
-	var reversedCells []*Cell
+func collectLeafPathCells(db *DB) []*Cell {
+	var pathCells []*Cell
 	for currentID := db.leaf; currentID != ""; {
 		cell, exists := db.byID[currentID]
 		if !exists {
 			break
 		}
-		reversedCells = append(reversedCells, cell)
+		pathCells = append(pathCells, cell)
 		currentID = cell.ParentID
 	}
-	pathCells := make([]*Cell, 0, len(reversedCells))
-	for index := len(reversedCells) - 1; index >= 0; index-- {
-		pathCells = append(pathCells, reversedCells[index])
-	}
+	slices.Reverse(pathCells)
 	return pathCells
 }
 

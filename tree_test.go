@@ -35,7 +35,7 @@ func TestRewindRetainsHistoryAndBranches_FR020_FR021(t *testing.T) {
 	if _, exists := db.byID[abandonedLeaf]; !exists {
 		t.Fatal("abandoned branch cell was deleted by rewind")
 	}
-	for _, cell := range leafPathCells(db) {
+	for _, cell := range collectLeafPathCells(db) {
 		if cell.ID == abandonedLeaf {
 			t.Fatal("abandoned tip is on the new leaf path")
 		}

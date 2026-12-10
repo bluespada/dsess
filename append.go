@@ -17,7 +17,7 @@ type CellInput struct {
 	Consumes []Ref
 }
 
-// Append appends one cell of kind with payload as a child of the current leaf and returns its ref. The leaf advances to the new cell. Append returns an error for an unregistered kind, a verifier rejection, a closed DB, or a sealing failure after a durable commit.
+// Append appends one cell of kind with payload as a child of the current leaf and returns its ref. The leaf advances to the new cell. Append returns an error for an unregistered kind, a verifier rejection, a closed DB, or a sealing failure after a durable commit. A sealing failure returns an empty ref although the cell stays committed.
 func (db *DB) Append(kind string, payload json.RawMessage) (Ref, error) {
 	refs, err := db.AppendBatch([]CellInput{{Kind: kind, Payload: payload}})
 	if err != nil {
@@ -26,7 +26,7 @@ func (db *DB) Append(kind string, payload json.RawMessage) (Ref, error) {
 	return refs[0], nil
 }
 
-// AppendBatch appends inputs as a consecutive chain under the current leaf and returns the new refs in input order. The leaf advances to the last appended cell. AppendBatch returns an error and indexes no cell for an unregistered kind, an unresolved dep, an already consumed consumes ref, a verifier rejection, a closed DB, or a durable write failure. A sealing failure after a durable commit returns the refs with a non-nil error.
+// AppendBatch appends inputs as a consecutive chain under the current leaf and returns the new refs in input order. The leaf advances to the last appended cell. AppendBatch returns an error and indexes no cell for an empty batch, an unregistered kind, an unresolved or duplicate dep, an already consumed consumes ref, a verifier rejection, a closed DB, or a durable write failure. A sealing failure after a durable commit returns the refs with a non-nil error.
 func (db *DB) AppendBatch(inputs []CellInput) ([]Ref, error) {
 	db.mu.Lock()
 	defer db.mu.Unlock()
@@ -39,6 +39,20 @@ func (db *DB) AppendBatch(inputs []CellInput) ([]Ref, error) {
 	if len(inputs) == 0 {
 		return nil, errors.New("append batch must contain at least one cell")
 	}
+	candidateCells, err := buildCandidateCells(db, inputs)
+	if err != nil {
+		return nil, err
+	}
+	if err := validateCandidateBatch(db, candidateCells); err != nil {
+		return nil, err
+	}
+	if err := runKindVerifiers(db, candidateCells); err != nil {
+		return nil, err
+	}
+	return commitAndIndexCells(db, candidateCells)
+}
+
+func buildCandidateCells(db *DB, inputs []CellInput) ([]*Cell, error) {
 	candidateCells := make([]*Cell, 0, len(inputs))
 	stagedIDs := make(map[string]bool, len(inputs))
 	parentID := db.leaf
@@ -47,13 +61,17 @@ func (db *DB) AppendBatch(inputs []CellInput) ([]Ref, error) {
 		if err != nil {
 			return nil, err
 		}
+		payload := copyPayloadBytes(input.Payload)
+		if len(payload) == 0 {
+			payload = json.RawMessage("null")
+		}
 		candidateCell := &Cell{
 			ID:        cellID,
 			ParentID:  parentID,
 			Seq:       db.nextSeq + int64(index),
 			Timestamp: time.Now().UTC(),
 			Kind:      input.Kind,
-			Payload:   copyPayloadBytes(input.Payload),
+			Payload:   payload,
 			Deps:      copyRefs(input.Deps),
 			Consumes:  copyRefs(input.Consumes),
 		}
@@ -62,19 +80,20 @@ func (db *DB) AppendBatch(inputs []CellInput) ([]Ref, error) {
 		stagedIDs[cellID] = true
 		parentID = cellID
 	}
-	if err := validateCandidateBatch(db, candidateCells); err != nil {
-		return nil, err
-	}
+	return candidateCells, nil
+}
+
+func runKindVerifiers(db *DB, candidateCells []*Cell) error {
 	for _, candidateCell := range candidateCells {
 		verifyFunc := db.kinds[candidateCell.Kind]
 		if verifyFunc == nil {
 			continue
 		}
 		if err := verifyFunc(candidateCell); err != nil {
-			return nil, fmt.Errorf("verify kind %q: %w", candidateCell.Kind, err)
+			return fmt.Errorf("verify kind %q: %w", candidateCell.Kind, err)
 		}
 	}
-	return commitAndIndexCells(db, candidateCells)
+	return nil
 }
 
 func commitAndIndexCells(db *DB, candidateCells []*Cell) ([]Ref, error) {
@@ -84,10 +103,7 @@ func commitAndIndexCells(db *DB, candidateCells []*Cell) ([]Ref, error) {
 	}
 	refs := make([]Ref, 0, len(candidateCells))
 	for _, candidateCell := range candidateCells {
-		indexCell(db, candidateCell)
-		for _, consumedRef := range candidateCell.Consumes {
-			db.consumed[string(consumedRef)] = true
-		}
+		indexCellAndAdvanceLeaf(db, candidateCell)
 		applyKVCellToView(db, candidateCell)
 		refs = append(refs, Ref(candidateCell.ID))
 	}
@@ -124,6 +140,7 @@ func commitCandidateCells(db *DB, candidateCells []*Cell) (int64, error) {
 		return 0, fmt.Errorf("seek active segment: %w", err)
 	}
 	// fsync order: batch lines and marker reach disk before indexing or acknowledgement
+	db.dirtyActive = true
 	if _, err := db.activeFile.Write(batchBuffer.Bytes()); err != nil {
 		rollbackActiveSegment(db, startOffset)
 		return 0, fmt.Errorf("write active segment: %w", err)
@@ -132,6 +149,7 @@ func commitCandidateCells(db *DB, candidateCells []*Cell) (int64, error) {
 		rollbackActiveSegment(db, startOffset)
 		return 0, fmt.Errorf("sync active segment: %w", err)
 	}
+	db.dirtyActive = false
 	return writtenBytes, nil
 }
 
@@ -142,7 +160,9 @@ func rollbackActiveSegment(db *DB, startOffset int64) {
 	if _, err := db.activeFile.Seek(startOffset, io.SeekStart); err != nil {
 		return
 	}
-	db.activeFile.Sync()
+	if err := db.activeFile.Sync(); err == nil {
+		db.dirtyActive = false
+	}
 }
 
 func sealActiveSegmentIfNeeded(db *DB) error {
@@ -171,14 +191,11 @@ func mintUniqueCellID(db *DB, stagedIDs map[string]bool) (string, error) {
 
 func validateCandidateBatch(db *DB, candidateCells []*Cell) error {
 	stagedConsumes := make(map[string]bool)
+	stagedDeps := make(map[string]bool)
 	stagedIDs := make(map[string]bool, len(candidateCells))
 	for _, candidateCell := range candidateCells {
 		if _, registered := db.kinds[candidateCell.Kind]; !registered {
 			return fmt.Errorf("kind %q is not registered", candidateCell.Kind)
-		}
-		if len(candidateCell.Payload) == 0 {
-			candidateCell.Payload = json.RawMessage("null")
-			candidateCell.ContentHash = ComputeCellHash(candidateCell)
 		}
 		if !json.Valid(candidateCell.Payload) {
 			return fmt.Errorf("kind %q payload is not valid JSON", candidateCell.Kind)
@@ -187,8 +204,13 @@ func validateCandidateBatch(db *DB, candidateCells []*Cell) error {
 			return fmt.Errorf("kind %q payload contains a line break", candidateCell.Kind)
 		}
 		for _, depRef := range candidateCell.Deps {
-			if !cellExistsForBatch(db, string(depRef), stagedIDs) {
-				return fmt.Errorf("dep %q does not resolve to an existing cell", string(depRef))
+			depID := string(depRef)
+			if stagedDeps[depID] {
+				return fmt.Errorf("dep %q is duplicated in the batch", depID)
+			}
+			stagedDeps[depID] = true
+			if !cellExistsForBatch(db, depID, stagedIDs) {
+				return fmt.Errorf("dep %q does not resolve to an existing cell", depID)
 			}
 		}
 		for _, consumedRef := range candidateCell.Consumes {
@@ -214,11 +236,14 @@ func cellExistsForBatch(db *DB, cellID string, stagedIDs map[string]bool) bool {
 	return exists
 }
 
-func indexCell(db *DB, cell *Cell) {
+func indexCellAndAdvanceLeaf(db *DB, cell *Cell) {
 	db.byID[cell.ID] = cell
 	db.order = append(db.order, cell.ID)
-	if cell.ParentID != "" {
-		db.children[cell.ParentID] = append(db.children[cell.ParentID], cell.ID)
+	for _, consumedRef := range cell.Consumes {
+		db.consumed[string(consumedRef)] = true
+	}
+	if cell.Kind == kvSetKind || cell.Kind == kvDeleteKind {
+		db.kvOrder = append(db.kvOrder, cell)
 	}
 	db.leaf = cell.ID
 	db.nextSeq = cell.Seq + 1

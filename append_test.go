@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"encoding/json"
 	"os"
+	"path/filepath"
 	"testing"
 	"time"
 )
@@ -72,11 +73,15 @@ func TestAutoSealAtTinyCellLimit_FR003(t *testing.T) {
 	appendKVSetCell(t, db, `{"k":"a","v":1}`)
 	appendKVSetCell(t, db, `{"k":"b","v":2}`)
 	appendKVSetCell(t, db, `{"k":"c","v":3}`)
-	if len(db.segments) != 1 {
-		t.Fatalf("sealed segment count = %d, want 1", len(db.segments))
+	if countSegmentFilesForTest(t, storeDir) != 1 {
+		t.Fatal("sealed segment file count is not 1")
 	}
-	if db.segments[0].cells != 3 {
-		t.Fatalf("sealed segment cells = %d, want 3 including genesis", db.segments[0].cells)
+	segmentBytes, err := os.ReadFile(filepath.Join(storeDir, "segments", firstSegmentFileForTest(t, storeDir)))
+	if err != nil {
+		t.Fatalf("read sealed segment: %v", err)
+	}
+	if len(splitNonEmptyLines(segmentBytes)) != 4 {
+		t.Fatalf("sealed segment lines = %d, want 4 including trailer", len(splitNonEmptyLines(segmentBytes)))
 	}
 }
 

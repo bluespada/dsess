@@ -228,10 +228,6 @@ func TestRegisterKindAndAppendCustomKind_FR011(t *testing.T) {
 	if store.leaf != string(ref) || store.nextSeq != 2 || len(store.order) != 2 {
 		t.Fatalf("store state leaf=%q nextSeq=%d order=%d, want appended leaf, 2, 2", store.leaf, store.nextSeq, len(store.order))
 	}
-	children := store.children[genesisID]
-	if len(children) != 1 || children[0] != string(ref) {
-		t.Fatalf("genesis children = %v, want [%s]", children, string(ref))
-	}
 }
 
 func TestVerifierRejectionLeavesLeafUnchanged_FR012(t *testing.T) {
@@ -263,9 +259,6 @@ func TestVerifierRejectionLeavesLeafUnchanged_FR012(t *testing.T) {
 	}
 	if len(store.order) != 1 || len(store.byID) != 1 {
 		t.Fatalf("visible cells order=%d byID=%d, want 1/1", len(store.order), len(store.byID))
-	}
-	if len(store.children[leafBefore]) != 0 {
-		t.Fatalf("leaf children = %v, want none", store.children[leafBefore])
 	}
 }
 

@@ -1,6 +1,7 @@
 package dsess
 
 import (
+	"bufio"
 	"bytes"
 	"encoding/json"
 	"errors"
@@ -46,11 +47,11 @@ func initializeDurableDB(db *DB) error {
 func initializeFreshStore(db *DB) error {
 	manifestPath := filepath.Join(db.dir, "MANIFEST-000001.jsonl")
 	if manifestBytes, err := os.ReadFile(manifestPath); err == nil {
-		for _, editLine := range splitNonEmptyLines(manifestBytes) {
-			var edit manifestEdit
-			if err := json.Unmarshal(editLine, &edit); err != nil {
-				return fmt.Errorf("parse manifest edit: %w", err)
-			}
+		existingEdits, _, parseErr := parseManifestEdits(manifestBytes)
+		if parseErr != nil {
+			return parseErr
+		}
+		for _, edit := range existingEdits {
 			if edit.Type == "seal" {
 				return fmt.Errorf("CURRENT is missing but sealed segments exist in %s", db.dir)
 			}
@@ -58,14 +59,14 @@ func initializeFreshStore(db *DB) error {
 		if err := os.WriteFile(manifestPath, nil, 0o600); err != nil {
 			return fmt.Errorf("reset incomplete manifest: %w", err)
 		}
-		activePath := filepath.Join(db.dir, "active", segmentFileName(0))
+		activePath := filepath.Join(db.dir, "active", formatSegmentFileName(0))
 		if err := os.Remove(activePath); err != nil && !errors.Is(err, os.ErrNotExist) {
 			return fmt.Errorf("remove incomplete active segment: %w", err)
 		}
 	} else if !errors.Is(err, os.ErrNotExist) {
 		return fmt.Errorf("stat MANIFEST: %w", err)
 	}
-	if err := appendManifestEdit(db, manifestEdit{Type: "snapshot", Gen: 1}); err != nil {
+	if err := appendManifestEdit(db, manifestEdit{Type: "snapshot"}); err != nil {
 		return err
 	}
 	genesisCell, err := createGenesisCell(db.sealCells, db.sealBytes)
@@ -75,22 +76,12 @@ func initializeFreshStore(db *DB) error {
 	if err := openActiveFile(db); err != nil {
 		return err
 	}
-	genesisLine, err := marshalCellLineBytes(genesisCell)
+	writtenBytes, err := commitCandidateCells(db, []*Cell{genesisCell})
 	if err != nil {
 		return err
 	}
-	markerLine, err := marshalCommitMarker([]string{genesisCell.ID})
-	if err != nil {
-		return err
-	}
-	if _, err := db.activeFile.Write(append(genesisLine, markerLine...)); err != nil {
-		return fmt.Errorf("write genesis cell: %w", err)
-	}
-	if err := db.activeFile.Sync(); err != nil {
-		return fmt.Errorf("sync genesis cell: %w", err)
-	}
-	db.activeBytes = int64(len(genesisLine) + len(markerLine))
-	indexCell(db, genesisCell)
+	db.activeBytes = writtenBytes
+	indexCellAndAdvanceLeaf(db, genesisCell)
 	if err := writeCurrentPointer(db.dir); err != nil {
 		return err
 	}
@@ -107,19 +98,25 @@ func loadExistingStore(db *DB) error {
 		return fmt.Errorf("parse CURRENT: %w", err)
 	}
 	manifestName := filepath.Base(pointer.Manifest)
-	if manifestName == "" || manifestName == "." {
+	if manifestName == "." {
 		return fmt.Errorf("CURRENT names no manifest")
 	}
-	manifestBytes, err := os.ReadFile(filepath.Join(db.dir, manifestName))
+	manifestPath := filepath.Join(db.dir, manifestName)
+	manifestBytes, err := os.ReadFile(manifestPath)
 	if err != nil {
 		return fmt.Errorf("read MANIFEST: %w", err)
 	}
-	var expectedSeq int64
-	for _, editLine := range splitNonEmptyLines(manifestBytes) {
-		var edit manifestEdit
-		if err := json.Unmarshal(editLine, &edit); err != nil {
-			return fmt.Errorf("parse manifest edit: %w", err)
+	edits, committedManifestBytes, err := parseManifestEdits(manifestBytes)
+	if err != nil {
+		return err
+	}
+	if committedManifestBytes < int64(len(manifestBytes)) {
+		if err := truncateFileSync(manifestPath, committedManifestBytes); err != nil {
+			return err
 		}
+	}
+	var expectedSeq int64
+	for _, edit := range edits {
 		if edit.Type != "seal" {
 			continue
 		}
@@ -131,18 +128,20 @@ func loadExistingStore(db *DB) error {
 	if err := openActiveFile(db); err != nil {
 		return err
 	}
-	committedBytes, err := replayActiveSegment(db, &expectedSeq)
+	committedBytes, activeFileSize, err := replayActiveSegment(db, &expectedSeq)
 	if err != nil {
 		return err
 	}
-	if err := db.activeFile.Truncate(committedBytes); err != nil {
-		return fmt.Errorf("truncate active segment: %w", err)
+	if committedBytes < activeFileSize {
+		if err := db.activeFile.Truncate(committedBytes); err != nil {
+			return fmt.Errorf("truncate active segment: %w", err)
+		}
+		if err := db.activeFile.Sync(); err != nil {
+			return fmt.Errorf("sync active segment: %w", err)
+		}
 	}
 	if _, err := db.activeFile.Seek(committedBytes, io.SeekStart); err != nil {
 		return fmt.Errorf("seek active segment: %w", err)
-	}
-	if err := db.activeFile.Sync(); err != nil {
-		return fmt.Errorf("sync active segment: %w", err)
 	}
 	db.activeBytes = committedBytes
 	db.nextSeq = expectedSeq
@@ -156,55 +155,89 @@ func loadExistingStore(db *DB) error {
 
 func loadSealedSegment(db *DB, edit manifestEdit, expectedSeq *int64) error {
 	segmentPath := filepath.Join(db.dir, "segments", filepath.Base(edit.Segment))
-	segmentBytes, err := os.ReadFile(segmentPath)
+	segmentFile, err := os.Open(segmentPath)
 	if err != nil {
 		return fmt.Errorf("read sealed segment %s: %w", edit.Segment, err)
 	}
-	lines := splitRawLines(segmentBytes)
-	if len(lines) < 1 {
-		return fmt.Errorf("sealed segment %s is empty", edit.Segment)
-	}
+	defer segmentFile.Close()
+	reader := bufio.NewReaderSize(segmentFile, 64*1024)
+	var pendingCells []*Cell
+	var digests [][32]byte
+	var cellBytesTotal int64
 	var trailer segmentTrailer
-	if err := json.Unmarshal(bytes.TrimRight(lines[len(lines)-1], "\n"), &trailer); err != nil {
-		return fmt.Errorf("parse seal trailer %s: %w", edit.Segment, err)
+	seenTrailer := false
+	for {
+		line, readErr := reader.ReadBytes('\n')
+		if len(line) > 0 {
+			if !bytes.HasSuffix(line, []byte("\n")) {
+				return fmt.Errorf("sealed segment %s has a partial final line", edit.Segment)
+			}
+			var parsedLine sealedLine
+			if err := json.Unmarshal(line, &parsedLine); err != nil {
+				return fmt.Errorf("parse line in segment %s: %w", edit.Segment, err)
+			}
+			if parsedLine.Type == "seal" {
+				trailer = segmentTrailer{Type: parsedLine.Type, Segment: parsedLine.Segment, SeqLo: parsedLine.SeqLo, SeqHi: parsedLine.SeqHi, Cells: parsedLine.Cells, Bytes: parsedLine.Bytes, MerkleRoot: parsedLine.MerkleRoot, PrevSeal: parsedLine.PrevSeal}
+				seenTrailer = true
+				break
+			}
+			digests = append(digests, hashLeafLine(line))
+			cellBytesTotal += int64(len(line))
+			parsedCell := parsedLine.Cell
+			pendingCells = append(pendingCells, &parsedCell)
+		}
+		if readErr != nil {
+			if errors.Is(readErr, io.EOF) {
+				break
+			}
+			return fmt.Errorf("read sealed segment %s: %w", edit.Segment, readErr)
+		}
 	}
-	if trailer.Type != "seal" || trailer.Segment != edit.Segment || trailer.SeqLo != edit.SeqLo || trailer.SeqHi != edit.SeqHi || trailer.Cells != edit.Cells || trailer.Bytes != edit.Bytes || trailer.MerkleRoot != edit.MerkleRoot {
+	if !seenTrailer {
+		return fmt.Errorf("sealed segment %s has no trailer", edit.Segment)
+	}
+	if trailer.Segment != edit.Segment || trailer.SeqLo != edit.SeqLo || trailer.SeqHi != edit.SeqHi || trailer.Cells != edit.Cells || trailer.Bytes != edit.Bytes || trailer.MerkleRoot != edit.MerkleRoot {
 		return fmt.Errorf("seal trailer mismatch for segment %s", edit.Segment)
 	}
 	if trailer.PrevSeal != db.prevSeal {
 		return fmt.Errorf("seal chain mismatch for segment %s", edit.Segment)
 	}
-	computedRoot := computeSegmentRoot(lines[:len(lines)-1])
-	if computedRoot != trailer.MerkleRoot {
-		return fmt.Errorf("segment %s merkle root mismatch", edit.Segment)
-	}
-	var cellBytesTotal int64
-	for _, line := range lines[:len(lines)-1] {
-		cellBytesTotal += int64(len(line))
-		var cell Cell
-		if err := json.Unmarshal(bytes.TrimRight(line, "\n"), &cell); err != nil {
-			return fmt.Errorf("parse cell in segment %s: %w", edit.Segment, err)
-		}
-		if err := attachLoadedCell(db, &cell, expectedSeq); err != nil {
-			return err
-		}
-	}
 	if cellBytesTotal != trailer.Bytes {
 		return fmt.Errorf("segment %s byte count mismatch", edit.Segment)
 	}
-	db.segments = append(db.segments, segmentRecord{file: edit.Segment, seqLo: edit.SeqLo, seqHi: edit.SeqHi, cells: edit.Cells, root: edit.MerkleRoot})
+	if combineLeafDigests(digests) != trailer.MerkleRoot {
+		return fmt.Errorf("segment %s merkle root mismatch", edit.Segment)
+	}
+	for _, cell := range pendingCells {
+		if err := attachLoadedCell(db, cell, expectedSeq); err != nil {
+			return err
+		}
+	}
 	db.prevSeal = edit.MerkleRoot
 	return nil
 }
 
-func replayActiveSegment(db *DB, expectedSeq *int64) (int64, error) {
+type sealedLine struct {
+	Type       string `json:"type"`
+	Segment    string `json:"segment"`
+	SeqLo      int64  `json:"seqLo"`
+	SeqHi      int64  `json:"seqHi"`
+	Cells      int    `json:"cells"`
+	Bytes      int64  `json:"bytes"`
+	MerkleRoot string `json:"merkleRoot"`
+	PrevSeal   string `json:"prevSeal"`
+	Cell
+}
+
+func replayActiveSegment(db *DB, expectedSeq *int64) (int64, int64, error) {
 	if _, err := db.activeFile.Seek(0, io.SeekStart); err != nil {
-		return 0, fmt.Errorf("seek active segment: %w", err)
+		return 0, 0, fmt.Errorf("seek active segment: %w", err)
 	}
 	activeBytesAll, err := io.ReadAll(db.activeFile)
 	if err != nil {
-		return 0, fmt.Errorf("read active segment: %w", err)
+		return 0, 0, fmt.Errorf("read active segment: %w", err)
 	}
+	fileSize := int64(len(activeBytesAll))
 	lines := splitRawLines(activeBytesAll)
 	var pendingCells []*Cell
 	var committedBytes int64
@@ -213,28 +246,22 @@ func replayActiveSegment(db *DB, expectedSeq *int64) (int64, error) {
 		if !bytes.HasSuffix(line, []byte("\n")) {
 			break
 		}
-		var probe struct {
-			Type string `json:"type"`
+		var parsedLine activeLine
+		if err := json.Unmarshal(line, &parsedLine); err != nil {
+			return 0, 0, fmt.Errorf("parse active line: %w", err)
 		}
-		if err := json.Unmarshal(bytes.TrimSuffix(line, []byte("\n")), &probe); err != nil {
-			return 0, fmt.Errorf("parse active line: %w", err)
-		}
-		if probe.Type == "commit" {
-			var marker commitMarker
-			if err := json.Unmarshal(bytes.TrimSuffix(line, []byte("\n")), &marker); err != nil {
-				return 0, fmt.Errorf("parse commit marker: %w", err)
-			}
-			if len(marker.IDs) != len(pendingCells) {
-				return 0, fmt.Errorf("commit marker covers %d cells for %d pending lines", len(marker.IDs), len(pendingCells))
+		if parsedLine.Type == "commit" {
+			if len(parsedLine.IDs) != len(pendingCells) {
+				return 0, 0, fmt.Errorf("commit marker covers %d cells for %d pending lines", len(parsedLine.IDs), len(pendingCells))
 			}
 			for index, cell := range pendingCells {
-				if marker.IDs[index] != cell.ID {
-					return 0, fmt.Errorf("commit marker id mismatch at pending index %d", index)
+				if parsedLine.IDs[index] != cell.ID {
+					return 0, 0, fmt.Errorf("commit marker id mismatch at pending index %d", index)
 				}
 			}
 			for _, cell := range pendingCells {
 				if err := attachLoadedCell(db, cell, expectedSeq); err != nil {
-					return 0, err
+					return 0, 0, err
 				}
 			}
 			pendingCells = nil
@@ -242,14 +269,17 @@ func replayActiveSegment(db *DB, expectedSeq *int64) (int64, error) {
 			committedBytes = offset
 			continue
 		}
-		var cell Cell
-		if err := json.Unmarshal(bytes.TrimSuffix(line, []byte("\n")), &cell); err != nil {
-			return 0, fmt.Errorf("parse active cell line: %w", err)
-		}
-		pendingCells = append(pendingCells, &cell)
+		parsedCell := parsedLine.Cell
+		pendingCells = append(pendingCells, &parsedCell)
 		offset += int64(len(line))
 	}
-	return committedBytes, nil
+	return committedBytes, fileSize, nil
+}
+
+type activeLine struct {
+	Type string   `json:"type"`
+	IDs  []string `json:"ids"`
+	Cell
 }
 
 func attachLoadedCell(db *DB, cell *Cell, expectedSeq *int64) error {
@@ -257,6 +287,9 @@ func attachLoadedCell(db *DB, cell *Cell, expectedSeq *int64) error {
 		return fmt.Errorf("cell %s seq %d breaks contiguity at %d", cell.ID, cell.Seq, *expectedSeq)
 	}
 	*expectedSeq++
+	if cell.ContentHash != ComputeCellHash(cell) {
+		return fmt.Errorf("cell %s content hash mismatch", cell.ID)
+	}
 	if cell.ParentID != "" {
 		if _, parentExists := db.byID[cell.ParentID]; !parentExists {
 			db.quarantined = append(db.quarantined, cell)
@@ -266,15 +299,12 @@ func attachLoadedCell(db *DB, cell *Cell, expectedSeq *int64) error {
 	if _, duplicate := db.byID[cell.ID]; duplicate {
 		return fmt.Errorf("duplicate cell id %s", cell.ID)
 	}
-	indexCell(db, cell)
-	for _, consumedRef := range cell.Consumes {
-		db.consumed[string(consumedRef)] = true
-	}
+	indexCellAndAdvanceLeaf(db, cell)
 	return nil
 }
 
 func openActiveFile(db *DB) error {
-	activePath := filepath.Join(db.dir, "active", segmentFileName(db.activeStartSeq))
+	activePath := filepath.Join(db.dir, "active", formatSegmentFileName(db.activeStartSeq))
 	activeFile, err := os.OpenFile(activePath, os.O_CREATE|os.O_RDWR, 0o600)
 	if err != nil {
 		return fmt.Errorf("open active segment: %w", err)
@@ -304,6 +334,42 @@ func marshalCommitMarker(ids []string) ([]byte, error) {
 		return nil, fmt.Errorf("marshal commit marker: %w", err)
 	}
 	return append(markerLine, '\n'), nil
+}
+
+func parseManifestEdits(manifestBytes []byte) ([]manifestEdit, int64, error) {
+	var edits []manifestEdit
+	var committedBytes int64
+	for _, line := range splitRawLines(manifestBytes) {
+		if !bytes.HasSuffix(line, []byte("\n")) {
+			break
+		}
+		if len(bytes.TrimSpace(line)) == 0 {
+			committedBytes += int64(len(line))
+			continue
+		}
+		var edit manifestEdit
+		if err := json.Unmarshal(line, &edit); err != nil {
+			return nil, 0, fmt.Errorf("parse manifest edit: %w", err)
+		}
+		edits = append(edits, edit)
+		committedBytes += int64(len(line))
+	}
+	return edits, committedBytes, nil
+}
+
+func truncateFileSync(path string, size int64) error {
+	fileHandle, err := os.OpenFile(path, os.O_RDWR, 0o600)
+	if err != nil {
+		return fmt.Errorf("open %s for truncate: %w", filepath.Base(path), err)
+	}
+	defer fileHandle.Close()
+	if err := fileHandle.Truncate(size); err != nil {
+		return fmt.Errorf("truncate %s: %w", filepath.Base(path), err)
+	}
+	if err := fileHandle.Sync(); err != nil {
+		return fmt.Errorf("sync %s: %w", filepath.Base(path), err)
+	}
+	return nil
 }
 
 func splitRawLines(rawBytes []byte) [][]byte {

@@ -23,10 +23,11 @@ func TestComputeCellHashMatchesGoldenVector_FR007(t *testing.T) {
 	hashState.Write([]byte(fixedCell.ID))
 	hashState.Write([]byte(fixedCell.ParentID))
 	hashState.Write([]byte(strconv.FormatInt(fixedCell.Seq, 10)))
+	hashState.Write([]byte(fixedCell.Timestamp.Format(time.RFC3339Nano)))
 	hashState.Write([]byte(fixedCell.Kind))
 	hashState.Write(fixedCell.Payload)
 	expectedDigest := hex.EncodeToString(hashState.Sum(nil))
-	const goldenDigest = "38cc6d328421d560d6ab86e6026c269221c226b3cf39883c6f4a3818463b58d6"
+	const goldenDigest = "98a7308ca92945c8ee89f9b42ccc1bd2bacc4b6d2386634877005ead944b4c3f"
 	if expectedDigest != goldenDigest {
 		t.Fatalf("layout digest = %q, want golden %q", expectedDigest, goldenDigest)
 	}
