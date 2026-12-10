@@ -332,3 +332,45 @@ func TestOpenDetectsTamperedSealedLine_FR028(t *testing.T) {
 		t.Fatal("open with tampered sealed line succeeded, want error")
 	}
 }
+
+func TestShouldReopenAfterFailedSealRotationWithoutRetry_FR006_FR028(t *testing.T) {
+	storeDir := t.TempDir()
+	db := openDurableDBForTest(t, storeDir, nil)
+	if _, err := db.Set("a", json.RawMessage(`"one"`)); err != nil {
+		t.Fatalf("Set a: %v", err)
+	}
+	activeDir := filepath.Join(storeDir, "active")
+	t.Cleanup(func() { os.Chmod(activeDir, 0o700) })
+	if err := os.Chmod(activeDir, 0o500); err != nil {
+		t.Fatalf("chmod active dir: %v", err)
+	}
+	if err := db.SealActiveSegment(); err == nil {
+		t.Fatal("seal with unwritable active dir succeeded, want error")
+	}
+	if err := os.Chmod(activeDir, 0o700); err != nil {
+		t.Fatalf("restore active dir: %v", err)
+	}
+	if err := db.Close(); err != nil {
+		t.Fatalf("Close: %v", err)
+	}
+	reopenedDB := openDurableDBForTest(t, storeDir, nil)
+	value, ok, err := reopenedDB.Get("a", GetOptions{})
+	if err != nil || !ok || string(value) != `"one"` {
+		t.Fatalf("Get a after reopen = %s, %v, %v", value, ok, err)
+	}
+	if _, err := reopenedDB.Set("b", json.RawMessage(`"two"`)); err != nil {
+		t.Fatalf("Set b after reopen: %v", err)
+	}
+	if err := reopenedDB.SealActiveSegment(); err != nil {
+		t.Fatalf("SealActiveSegment after reopen: %v", err)
+	}
+	if err := reopenedDB.Close(); err != nil {
+		t.Fatalf("Close reopened: %v", err)
+	}
+	secondReopenDB := openDurableDBForTest(t, storeDir, nil)
+	defer secondReopenDB.Close()
+	value, ok, err = secondReopenDB.Get("b", GetOptions{})
+	if err != nil || !ok || string(value) != `"two"` {
+		t.Fatalf("Get b after second reopen = %s, %v, %v", value, ok, err)
+	}
+}

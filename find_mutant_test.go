@@ -33,11 +33,11 @@ func TestShouldScoreDuplicateQueryTermsTwice_FR022(t *testing.T) {
 	if hits[1].Ref != secondRef {
 		t.Fatalf("second hit ref = %s, want %s", hits[1].Ref, secondRef)
 	}
-	if math.Abs(hits[0].Score-1.727134215601912) > 0.000001 {
-		t.Fatalf("first score = %v, want 1.727134215601912", hits[0].Score)
+	if math.Abs(hits[0].Score-0.5393041007686724) > 0.000001 {
+		t.Fatalf("first score = %v, want 0.5393041007686724", hits[0].Score)
 	}
-	if math.Abs(hits[1].Score-1.4184947077596932) > 0.000001 {
-		t.Fatalf("second score = %v, want 1.4184947077596932", hits[1].Score)
+	if math.Abs(hits[1].Score-0.3308102473787218) > 0.000001 {
+		t.Fatalf("second score = %v, want 0.3308102473787218", hits[1].Score)
 	}
 }
 

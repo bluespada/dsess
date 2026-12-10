@@ -1,0 +1,120 @@
+- name: Payload limit resolution and genesis record
+  description: Resolve the payload limit option at open and record it in the genesis birth record.
+  content: |
+    Satisfies: FR-001, FR-002, FR-003, FR-016
+
+    Owns the Options payload limit field in db.go, limit resolution
+    alongside the seal limits (zero resolves to 16777216 bytes, negative
+    returns an ErrInvalidInput-wrapping error for both Open and
+    OpenMemory), the DB field carrying the resolved limit, and the
+    genesis payload struct in cell.go plus its creation sites, and the
+    genesis format era advances so records without a payload limit are
+    distinguished at open. Fresh
+    durable and in-memory stores record the resolved positive limit in
+    the genesis payload at sequence 0. Store creation never runs append
+    validation, so a genesis record larger than the limit (for example a
+    1-byte limit with the builtin contract set) still opens.
+  status: complete
+  dependsOn: []
+  goals:
+    - Unset limit resolves to 16777216 in the genesis record of a fresh durable store and a fresh in-memory store
+    - Explicit positive limit is recorded verbatim in the genesis record
+    - Genesis payload record carries the new format era value
+    - Negative limit fails Open and OpenMemory with errors.Is ErrInvalidInput and returns no DB
+    - Store creation with a 1-byte limit succeeds
+    - go test ./... passes
+  authored:
+    - bluespada
+  createdAt: 2026-12-10T15:11:11Z
+  updatedAt: 2026-12-10T15:44:53Z
+
+- name: Append payload limit enforcement
+  description: Reject oversized payloads on every append path before commit.
+  content: |
+    Satisfies: FR-008, FR-009, FR-010, FR-011, FR-012, FR-013, FR-014, FR-017
+
+    Owns payload validation in append.go batch validation. Each candidate
+    cell payload is measured in raw bytes as stored, after the existing
+    empty-to-null normalization, and a payload longer than the resolved
+    limit rejects with an ErrInvalidInput-wrapping error before commit.
+    Envelope fields, deps, and consumes refs do not count toward the
+    measurement. Batch validation covers every cell before any commit, so
+    one oversized cell rejects the whole batch with no cell indexed and
+    the leaf unchanged. Key-value writes, Consume, Rewind, and Fork ride
+    the same internal append path and are measured on their resulting
+    cell payloads; the effective limit never changes across a fork.
+    Parallel-safe with Payload limit genesis mismatch gate: this task owns
+    append.go only.
+  status: complete
+  dependsOn:
+    - Payload limit resolution and genesis record
+  goals:
+    - Payload of exactly the limit appends and reads back byte-identical; limit plus one byte is rejected with ErrInvalidInput, no cell indexed, leaf unchanged
+    - A batch whose second cell exceeds the limit indexes no cell from the batch
+    - Set with an oversized value is rejected and the prior value still reads back
+    - A cell with many deps but a small payload is accepted under a small limit
+    - Set, Delete, Rewind, Consume, and Fork still work under the default limit
+    - go test ./... passes
+  authored:
+    - bluespada
+  createdAt: 2026-12-10T15:11:11Z
+  updatedAt: 2026-12-10T15:44:53Z
+
+- name: Payload limit genesis mismatch gate
+  description: Compare the resolved limit against genesis at open before any recovery write.
+  content: |
+    Satisfies: FR-004, FR-005, FR-006, FR-007, FR-015
+
+    Owns failure.go (one new coarse sentinel for payload limit mismatch),
+    the genesis read and compare path in genesis.go, and the existing-store
+    preflight order in load.go. After the contract comparison and before
+    any recovery write, Open compares the resolved supplied limit against
+    the genesis-recorded limit; a mismatch returns an error wrapping the
+    new sentinel with store files unchanged. A genesis from the previous
+    format era fails extraction with a format-era ErrKindGenesisMismatch
+    before this comparison. Loading never enforces the limit on stored
+    cells, so a committed cell larger than the effective limit still
+    opens and reads back.
+    Parallel-safe with Append payload limit enforcement: this task owns
+    failure.go, genesis.go, and load.go only.
+  status: complete
+  dependsOn:
+    - Payload limit resolution and genesis record
+  goals:
+    - Reopen with a different limit matches the new sentinel via errors.Is and differs from the contract mismatch sentinel
+    - Store files are byte-identical after a rejected open
+    - Reopen with the recorded limit succeeds
+    - A format 2 genesis fails open with ErrKindGenesisMismatch and store files unchanged
+    - A committed cell larger than the effective limit loads and reads back equal bytes
+    - go test ./... passes
+  authored:
+    - bluespada
+  createdAt: 2026-12-10T15:11:11Z
+  updatedAt: 2026-12-10T15:44:53Z
+
+- name: Payload limit docs examples audit
+  description: Document the payload limit option and re-verify release gates.
+  content: |
+    Satisfies: FR-001, FR-003, NFR-001, NFR-002, NFR-003
+
+    Owns README.md, AUDIT.md, and Godoc updates for the new option. The
+    README limits section states the 16 MiB default, per-cell raw payload
+    measurement, genesis recording, reopen mismatch behavior, format-era
+    rejection, and appends-only enforcement. Godoc on the
+    options type and open operations states resolution, rejection, and
+    mismatch behavior. The audit re-records module listing, export count,
+    file sizes, and a bounded benchmark run against the NFR-003 targets.
+  status: complete
+  dependsOn:
+    - Append payload limit enforcement
+    - Payload limit genesis mismatch gate
+  goals:
+    - README limit section matches implemented default, measurement, recording, and mismatch behavior
+    - go doc renders the payload limit option with resolution and rejection behavior
+    - Exported declaration count from go doc is at or under 40 and no source file exceeds 600 lines
+    - gofmt -l . reports nothing, go vet ./... passes, go test ./... passes
+    - AUDIT.md records module, export, size, and benchmark gate results
+  authored:
+    - bluespada
+  createdAt: 2026-12-10T15:11:11Z
+  updatedAt: 2026-12-10T15:44:53Z

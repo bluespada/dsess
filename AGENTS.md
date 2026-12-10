@@ -6,7 +6,7 @@ Dsess is a minimal embeddable Go library (module `github.com/bluespada/dsess`) t
 
 ## Command
 
-No Makefile, task runner, CI workflow, or linter configuration exists yet, so the Go toolchain runs from the repository root, and no `.go` file exists yet either — `go build`, `gofmt`, and `go list` pass on the empty module while `go vet`, `go test`, and `go doc` report no packages until the first package lands.
+No Makefile, task runner, CI workflow, or linter configuration exists yet, so the Go toolchain runs from the repository root.
 
 - Build: `go build ./...`
 - Vet: `go vet ./...`
@@ -15,12 +15,12 @@ No Makefile, task runner, CI workflow, or linter configuration exists yet, so th
 - Format every Go file: `gofmt -w .`
 - List files needing formatting (no output means clean): `gofmt -l .`
 - Render the exported API and its GoDoc: `go doc -all .`
-- List modules (main module plus only the allowed pinned dependencies in `specs/SPECS.md`; none until the BLAKE3/UUID migration lands): `go list -m all`
+- List modules (main module plus only the allowed pinned dependencies in `specs/SPECS.md`): `go list -m all`
 - Run benchmarks wherever they land: `go test -run '^$' -bench . -benchmem ./...`
 
 ## Code Guideline
 
-PRD 001 sets hard first-release limits — standard library only, at most 30 top-level exported declarations (struct fields excluded), no source file over 600 lines, one JSON value per line on disk (NFR-001 to NFR-004) — and the naming and commenting rules below are stricter than the toolchain and apply to every `.go` file, including tests, examples, and benchmarks.
+PRD 002 sets hard limits — standard library plus the two pinned dependencies in `specs/SPECS.md`, at most 40 top-level exported declarations (struct fields excluded), no source file over 600 lines, one JSON value per line on disk (PRD 002 NFR-001 to NFR-004) — and the naming and commenting rules below are stricter than the toolchain and apply to every `.go` file, including tests, examples, and benchmarks.
 
 - Public means exported in Go: the identifier starts with a capital letter. This covers exported types, constants, variables, functions, methods, and struct fields.
 - Every function name states verb plus object and reads correctly on its own, such as `SealActiveSegment`, `ValidatePayload`, or `ComputeCellHash`. If a reader needs the body or a comment to know what a function does, rename the function instead of commenting around the name.

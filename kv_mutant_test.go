@@ -81,7 +81,10 @@ func TestShouldSkipMalformedKVCellWhenIterating_FR025(t *testing.T) {
 	}
 	defer db.Close()
 	malformedCell := buildStagedCellForTest(t, Ref(db.leaf), 1, `[1,2]`)
-	db.kvOrder = append(db.kvOrder, malformedCell)
+	db.byID[malformedCell.ID] = malformedCell
+	db.order = append(db.order, malformedCell.ID)
+	db.leaf = malformedCell.ID
+	db.nextSeq = 2
 	if _, err := db.Set("good", json.RawMessage(`"v"`)); err != nil {
 		t.Fatalf("Set good: %v", err)
 	}

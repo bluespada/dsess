@@ -48,6 +48,9 @@ func (db *DB) Set(key string, value json.RawMessage) (Ref, error) {
 	if len(value) == 0 {
 		value = json.RawMessage("null")
 	}
+	if !json.Valid(value) {
+		return "", fmt.Errorf("%w: value is not valid JSON", ErrInvalidInput)
+	}
 	payload, err := json.Marshal(kvSetPayload{Key: key, Value: value})
 	if err != nil {
 		return "", fmt.Errorf("%w: marshal kv.set payload: %w", ErrMarshalFailed, err)
@@ -101,6 +104,7 @@ func applyKVCellToView(db *DB, cell *Cell) {
 	if err != nil {
 		return
 	}
+	db.kvCache[cell] = parsedCell
 	db.kvView[parsedCell.key] = kvViewEntry{value: parsedCell.value, deleted: parsedCell.deleted, cellID: cell.ID}
 }
 
@@ -125,7 +129,6 @@ func parseKVCell(db *DB, cell *Cell) (kvParsedCell, error) {
 	default:
 		return kvParsedCell{}, fmt.Errorf("%w: parse kv cell %s: kind %q is not a kv kind", ErrCorruptStore, cell.ID, cell.Kind)
 	}
-	db.kvCache[cell] = parsedCell
 	return parsedCell, nil
 }
 
@@ -151,13 +154,16 @@ func (db *DB) Delete(key string) (Ref, error) {
 	return db.appendOneInternal(kvDeleteKind, payload)
 }
 
-// Iter returns kv cells in ascending seq order restricted to opts.Prefix. Iter includes superseded sets and tombstones and skips kv cells whose payloads do not parse. Iter returns an error for a closed DB.
+// Iter returns kv cells on the current leaf path in ascending seq order restricted to opts.Prefix. Iter includes superseded sets and tombstones on that path and skips kv cells whose payloads do not parse. Iter returns an error for a closed DB.
 func (db *DB) Iter(opts IterOptions) ([]*Cell, error) {
 	if err := requireOpenDB(db); err != nil {
 		return nil, err
 	}
 	matchedCells := make([]*Cell, 0)
-	for _, cell := range db.kvOrder {
+	for _, cell := range collectLeafPathCells(db) {
+		if cell.Kind != kvSetKind && cell.Kind != kvDeleteKind {
+			continue
+		}
 		key, err := readKVCellKey(db, cell)
 		if err != nil {
 			continue

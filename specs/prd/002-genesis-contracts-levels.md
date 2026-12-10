@@ -90,27 +90,27 @@ Benefits: struct and contract drift fails fast at open with a named error; store
 
 ### Functional Validation
 
-- [ ] A fresh store’s genesis record lists every declared contract with version, fields, and hash.
-- [ ] Reopening with a changed struct field, changed version, missing kind, or extra kind fails `errors.Is` against `ErrKindGenesisMismatch` and leaves store files unchanged.
-- [ ] A contract-violating payload is rejected with no cell indexed and the leaf unchanged.
-- [ ] Fork creates a new UUID-named level file with a fork header carrying the validated replacement or snapshot contracts; rewind creates no new file.
-- [ ] Consume marks a ref dead once; the second consume and generic appends of reserved kinds fail.
-- [ ] Get and Find exclude consumed records by default and include them when the option is set.
-- [ ] A pre-contract SHA-256 store fails open with a format-era error.
-- [ ] Golden vectors pin BLAKE3 cell and segment digests.
+- [x] A fresh store’s genesis record lists every declared contract with version, fields, and hash.
+- [x] Reopening with a changed struct field, changed version, missing kind, or extra kind fails `errors.Is` against `ErrKindGenesisMismatch` and leaves store files unchanged.
+- [x] A contract-violating payload is rejected with no cell indexed and the leaf unchanged.
+- [x] Fork creates a new UUID-named level file with a fork header carrying the validated replacement or snapshot contracts; rewind creates no new file.
+- [x] Consume marks a ref dead once; the second consume and generic appends of reserved kinds fail.
+- [x] Get and Find exclude consumed records by default and include them when the option is set.
+- [x] A pre-contract SHA-256 store fails open with a format-era error.
+- [x] Golden vectors pin BLAKE3 cell and segment digests.
 
 ### Security Validation
 
-- [ ] A flipped byte in a sealed segment or a mismatched contract hash fails open.
-- [ ] SHA-256-era stores are distinguished by format era instead of producing hash-mismatch confusion.
+- [x] A flipped byte in a sealed segment or a mismatched contract hash fails open.
+- [x] SHA-256-era stores are distinguished by format era instead of producing hash-mismatch confusion.
 
 ### Performance Validation
 
-- [ ] Release benchmarks meet the Get and Find targets in NFR-005.
+- [x] Release benchmarks meet the Get and Find targets in NFR-005.
 
 ### Operational Validation
 
-- [ ] `gofmt -l .` reports nothing, `go vet ./...` passes, and `go test ./...` passes.
+- [x] `gofmt -l .` reports nothing, `go vet ./...` passes, and `go test ./...` passes.
 
 ## 6. Assumptions
 

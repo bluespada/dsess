@@ -25,7 +25,7 @@ func (db *DB) Append(kind string, payload json.RawMessage) (Ref, error) {
 	return refs[0], nil
 }
 
-// AppendBatch appends inputs as a consecutive chain under the current leaf and returns the new refs in input order. The leaf advances to the last appended cell. AppendBatch returns an error and indexes no cell for an empty batch, a reserved kind, an unregistered kind, an unresolved or duplicate dep, an already consumed consumes ref, a verifier rejection, a closed DB, or a durable write failure. A sealing failure after a durable commit returns the refs with a non-nil error.
+// AppendBatch appends inputs as a consecutive chain under the current leaf and returns the new refs in input order. The leaf advances to the last appended cell. AppendBatch returns an error and indexes no cell for an empty batch, a reserved kind, an unregistered kind, an unresolved dep, a dep duplicated anywhere in the batch, an already consumed consumes ref, a verifier rejection, a closed DB, or a durable write failure. A sealing failure after a durable commit returns the refs with a non-nil error.
 func (db *DB) AppendBatch(inputs []CellInput) ([]Ref, error) {
 	return db.appendBatchInternal(inputs, false)
 }
@@ -229,6 +229,9 @@ func validateCandidateBatch(db *DB, candidateCells []*Cell) error {
 		if bytes.ContainsAny(candidateCell.Payload, "\r\n") {
 			return fmt.Errorf("%w: kind %q payload contains a line break", ErrInvalidInput, candidateCell.Kind)
 		}
+		if int64(len(candidateCell.Payload)) > db.maxPayloadBytes {
+			return fmt.Errorf("%w: kind %q payload exceeds payload limit %d bytes", ErrInvalidInput, candidateCell.Kind, db.maxPayloadBytes)
+		}
 		if err := validatePayloadAgainstContract(runtimeContract, candidateCell.Payload); err != nil {
 			return err
 		}
@@ -270,9 +273,6 @@ func indexCellAndAdvanceLeaf(db *DB, cell *Cell) {
 	db.order = append(db.order, cell.ID)
 	for _, consumedRef := range cell.Consumes {
 		db.consumed[string(consumedRef)] = true
-	}
-	if cell.Kind == kvSetKind || cell.Kind == kvDeleteKind {
-		db.kvOrder = append(db.kvOrder, cell)
 	}
 	db.leaf = cell.ID
 	db.nextSeq = cell.Seq + 1

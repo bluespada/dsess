@@ -7,7 +7,7 @@ import (
 	"unicode"
 )
 
-// FindQuery carries the filters for Find. Text ranks matches by BM25 score. Prefix returns the latest kv.set cell per matching key when Text is empty and restricts text hits to matching keys when Text is set. Kind restricts results to one kind. A Limit of zero or less returns every match. IncludeConsumed includes consumed cells in the candidate set; the zero value excludes consumed cells before kind filtering, text scoring, prefix selection, and limit.
+// FindQuery carries the filters for Find. Text ranks matches by BM25 score and excludes genesis, position, and fork cells unless Kind names one of those kinds. Prefix returns the latest kv.set cell per matching key when Text is empty and restricts text hits to matching keys when Text is set. Kind restricts results to one kind. A Limit of zero or less returns every match. IncludeConsumed includes consumed cells in the candidate set; the zero value excludes consumed cells before kind filtering, text scoring, prefix selection, and limit.
 type FindQuery struct {
 	Text            string
 	Prefix          string
@@ -37,17 +37,24 @@ func (db *DB) Find(query FindQuery) ([]Hit, error) {
 	if !query.IncludeConsumed {
 		candidates = excludeConsumedCells(db, candidates)
 	}
-	candidates = filterCellsByKind(candidates, query.Kind)
 	var scoredCells []scoredCell
 	switch {
 	case query.Text != "":
-		scoredCells = scoreCellsByText(candidates, query.Text)
+		textCandidates := candidates
+		if query.Kind == "" {
+			textCandidates = excludeStructuralCells(textCandidates)
+		} else {
+			textCandidates = filterCellsByKind(textCandidates, query.Kind)
+		}
+		scoredCells = scoreCellsByText(textCandidates, query.Text)
 		if query.Prefix != "" {
 			scoredCells = filterScoredByKeyPrefix(db, scoredCells, query.Prefix)
 		}
 	case query.Prefix != "":
 		scoredCells = findLatestScoredByKeyPrefix(db, candidates, query.Prefix)
+		scoredCells = filterScoredCellsByKind(scoredCells, query.Kind)
 	default:
+		candidates = filterCellsByKind(candidates, query.Kind)
 		for _, cell := range candidates {
 			scoredCells = append(scoredCells, scoredCell{cell: cell})
 		}
@@ -80,6 +87,30 @@ func filterCellsByKind(cells []*Cell, kind string) []*Cell {
 	for _, cell := range cells {
 		if cell.Kind == kind {
 			filteredCells = append(filteredCells, cell)
+		}
+	}
+	return filteredCells
+}
+
+func excludeStructuralCells(cells []*Cell) []*Cell {
+	filteredCells := make([]*Cell, 0, len(cells))
+	for _, cell := range cells {
+		if cell.Kind == genesisKind || cell.Kind == positionKind || cell.Kind == forkKind {
+			continue
+		}
+		filteredCells = append(filteredCells, cell)
+	}
+	return filteredCells
+}
+
+func filterScoredCellsByKind(scoredCells []scoredCell, kind string) []scoredCell {
+	if kind == "" {
+		return scoredCells
+	}
+	filteredCells := make([]scoredCell, 0, len(scoredCells))
+	for _, scored := range scoredCells {
+		if scored.cell.Kind == kind {
+			filteredCells = append(filteredCells, scored)
 		}
 	}
 	return filteredCells

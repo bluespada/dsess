@@ -44,7 +44,7 @@ Directories are created when the first artifact of that kind lands. `prd/` and `
 
 - External modules are limited to `lukechampine.com/blake3` for BLAKE3 hashing and `github.com/google/uuid` for UUIDv7 level/session identifiers, pinned in `go.mod` when adopted.
 - No other external module may be added without a spec change first.
-- Until the hash/identifier migration lands, `go.mod` carries no `require` directives; the allowed list above is policy for that planned work, not a claim about current code.
+- `go.mod` carries exactly those two pinned `require` directives (PRD 002 NFR-001).
 
 ## Open conventions
 
@@ -63,7 +63,7 @@ Directories are created when the first artifact of that kind lands. `prd/` and `
 - cell: one immutable entry unit in a dsess store, written as one JSON object; cells form the tree.
 - ref: a cell's identity, by which other cells and callers name it.
 - leaf: the cell at the current position; new cells append as its children.
-- genesis cell: the seq 0 cell carrying a store's birth facts (format era, seal limits, and the canonical contract set with name, version, field metadata, and hash).
+- genesis cell: the seq 0 cell carrying a store's birth facts (format era, seal limits, payload limit, and the canonical contract set with name, version, field metadata, and hash).
 - contract: a declared kind shape (name, version, prototype-derived field metadata, optional verifier) supplied in open options and recorded in genesis.
 - kind: a registered cell type whose verifier decides whether a payload may be appended.
 - level: one segment JSONL file named by its own UUIDv7 level id, sequenced by manifest order.

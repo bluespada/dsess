@@ -279,15 +279,15 @@ func TestShouldReturnErrStoreIOWhenSecondWritableOpenRuns_FR015(t *testing.T) {
 	}
 }
 
-func TestShouldReturnErrMarshalFailedWhenSetUsesInvalidValue_FR015(t *testing.T) {
+func TestShouldReturnErrInvalidInputWhenSetUsesInvalidValue_FR015(t *testing.T) {
 	db, err := OpenMemory(nil)
 	if err != nil {
 		t.Fatalf("OpenMemory: %v", err)
 	}
 	defer db.Close()
 	_, err = db.Set("k", json.RawMessage(`{invalid`))
-	if !errors.Is(err, ErrMarshalFailed) {
-		t.Fatalf("Set invalid value error = %v, want ErrMarshalFailed", err)
+	if !errors.Is(err, ErrInvalidInput) {
+		t.Fatalf("Set invalid value error = %v, want ErrInvalidInput", err)
 	}
 }
 

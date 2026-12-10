@@ -5,19 +5,21 @@ import (
 	"os"
 )
 
-// Options carries the per-DB seal limits and declared kind contracts. A nil Options value and each zero seal field resolve to the defaults at open. Negative seal field values and invalid contracts cause open to return an error.
+// Options carries the per-DB seal limits, payload limit, and declared kind contracts. A nil Options value and each zero limit field resolve to the defaults at open. Negative limit field values and invalid contracts cause open to return an error.
 type Options struct {
-	SealCells int
-	SealBytes int64
-	Contracts []Contract
+	SealCells       int
+	SealBytes       int64
+	MaxPayloadBytes int64
+	Contracts       []Contract
 }
 
-// DB is a cell store that holds cells in memory. DB is not safe for concurrent use: the caller serializes calls on a DB or confines a DB to one goroutine, including Close. Operations on a closed DB return an error.
+// DB is a cell store that holds cells in memory. DB is not safe for concurrent use: the caller serializes calls on a DB or confines a DB to one goroutine, including Close. Operations on a closed or nil DB return an error.
 type DB struct {
 	durable         bool
 	dir             string
 	sealCells       int
 	sealBytes       int64
+	maxPayloadBytes int64
 	byID            map[string]*Cell
 	order           []string
 	leaf            string
@@ -38,7 +40,6 @@ type DB struct {
 	quarantined    []*Cell
 	kvView         map[string]kvViewEntry
 	kvCache        map[*Cell]kvParsedCell
-	kvOrder        []*Cell
 	dirtyActive    bool
 	sealedSegments map[string]bool
 	seenIDs        map[string]bool
@@ -48,16 +49,17 @@ type DB struct {
 type VerifyFunc func(*Cell) error
 
 const (
-	defaultSealCells       = 2049
-	defaultSealBytes int64 = 16 * 1024 * 1024
+	defaultSealCells             = 2049
+	defaultSealBytes       int64 = 16 * 1024 * 1024
+	defaultMaxPayloadBytes int64 = 16 * 1024 * 1024
 )
 
-// Open returns a DB for dir with durable enabled and seal limits resolved from opts. Open canonicalizes the contracts declared in opts before constructing the DB. Open creates the store directory when absent, holds the writer lock until Close, and returns an error for an empty dir, invalid contracts, or a second writable open.
+// Open returns a DB for dir with durable enabled and seal and payload limits resolved from opts. Open canonicalizes the contracts declared in opts before constructing the DB. Open creates the store directory when absent, holds the writer lock until Close, and returns an error for an empty dir, invalid contracts, a payload limit differing from the genesis recorded limit, or a second writable open.
 func Open(dir string, opts *Options) (*DB, error) {
 	if dir == "" {
 		return nil, fmt.Errorf("%w: dir must not be empty", ErrInvalidInput)
 	}
-	sealCells, sealBytes, err := resolveSealLimits(opts)
+	sealCells, sealBytes, maxPayloadBytes, err := resolveOpenLimits(opts)
 	if err != nil {
 		return nil, err
 	}
@@ -65,7 +67,7 @@ func Open(dir string, opts *Options) (*DB, error) {
 	if err != nil {
 		return nil, err
 	}
-	db := createEmptyDB(true, dir, sealCells, sealBytes, contractSet)
+	db := createEmptyDB(true, dir, sealCells, sealBytes, maxPayloadBytes, contractSet)
 	if err := initializeDurableDB(db); err != nil {
 		db.releaseStoreFiles()
 		return nil, err
@@ -73,9 +75,9 @@ func Open(dir string, opts *Options) (*DB, error) {
 	return db, nil
 }
 
-// OpenMemory returns an in-memory DB with durable disabled and seal limits resolved from opts. OpenMemory canonicalizes the contracts declared in opts before constructing the DB. OpenMemory writes no files.
+// OpenMemory returns an in-memory DB with durable disabled and seal and payload limits resolved from opts. OpenMemory canonicalizes the contracts declared in opts before constructing the DB. OpenMemory writes no files.
 func OpenMemory(opts *Options) (*DB, error) {
-	sealCells, sealBytes, err := resolveSealLimits(opts)
+	sealCells, sealBytes, maxPayloadBytes, err := resolveOpenLimits(opts)
 	if err != nil {
 		return nil, err
 	}
@@ -83,8 +85,8 @@ func OpenMemory(opts *Options) (*DB, error) {
 	if err != nil {
 		return nil, err
 	}
-	db := createEmptyDB(false, "", sealCells, sealBytes, contractSet)
-	genesisCell, err := createGenesisCell(sealCells, sealBytes, contractSet.stored)
+	db := createEmptyDB(false, "", sealCells, sealBytes, maxPayloadBytes, contractSet)
+	genesisCell, err := createGenesisCell(sealCells, sealBytes, maxPayloadBytes, contractSet.stored)
 	if err != nil {
 		return nil, err
 	}
@@ -94,6 +96,9 @@ func OpenMemory(opts *Options) (*DB, error) {
 
 // Close closes the DB. A durable DB syncs and closes its files and releases the writer lock. Close returns nil on every repeated call.
 func (db *DB) Close() error {
+	if db == nil {
+		return ErrDBClosed
+	}
 	if db.closed {
 		return nil
 	}
@@ -104,7 +109,7 @@ func (db *DB) Close() error {
 	return nil
 }
 
-func createEmptyDB(durable bool, dir string, sealCells int, sealBytes int64, contractSet canonicalContractSet) *DB {
+func createEmptyDB(durable bool, dir string, sealCells int, sealBytes int64, maxPayloadBytes int64, contractSet canonicalContractSet) *DB {
 	runtimeContracts := contractSet.runtime
 	if runtimeContracts == nil {
 		runtimeContracts = make(map[string]runtimeContract)
@@ -114,6 +119,7 @@ func createEmptyDB(durable bool, dir string, sealCells int, sealBytes int64, con
 		dir:             dir,
 		sealCells:       sealCells,
 		sealBytes:       sealBytes,
+		maxPayloadBytes: maxPayloadBytes,
 		byID:            make(map[string]*Cell),
 		contracts:       runtimeContracts,
 		storedContracts: contractSet.stored,
@@ -170,21 +176,24 @@ func (db *DB) closeDurableFiles() error {
 	}
 	db.quarantined = nil
 	db.kvCache = nil
-	db.kvOrder = nil
 	return nil
 }
 
-func resolveSealLimits(opts *Options) (int, int64, error) {
+func resolveOpenLimits(opts *Options) (int, int64, int64, error) {
 	sealCells := defaultSealCells
 	sealBytes := defaultSealBytes
+	maxPayloadBytes := defaultMaxPayloadBytes
 	if opts == nil {
-		return sealCells, sealBytes, nil
+		return sealCells, sealBytes, maxPayloadBytes, nil
 	}
 	if opts.SealCells < 0 {
-		return 0, 0, fmt.Errorf("%w: sealCells must not be negative: %d", ErrInvalidInput, opts.SealCells)
+		return 0, 0, 0, fmt.Errorf("%w: sealCells must not be negative: %d", ErrInvalidInput, opts.SealCells)
 	}
 	if opts.SealBytes < 0 {
-		return 0, 0, fmt.Errorf("%w: sealBytes must not be negative: %d", ErrInvalidInput, opts.SealBytes)
+		return 0, 0, 0, fmt.Errorf("%w: sealBytes must not be negative: %d", ErrInvalidInput, opts.SealBytes)
+	}
+	if opts.MaxPayloadBytes < 0 {
+		return 0, 0, 0, fmt.Errorf("%w: maxPayloadBytes must not be negative: %d", ErrInvalidInput, opts.MaxPayloadBytes)
 	}
 	if opts.SealCells != 0 {
 		sealCells = opts.SealCells
@@ -192,11 +201,14 @@ func resolveSealLimits(opts *Options) (int, int64, error) {
 	if opts.SealBytes != 0 {
 		sealBytes = opts.SealBytes
 	}
-	return sealCells, sealBytes, nil
+	if opts.MaxPayloadBytes != 0 {
+		maxPayloadBytes = opts.MaxPayloadBytes
+	}
+	return sealCells, sealBytes, maxPayloadBytes, nil
 }
 
 func requireOpenDB(db *DB) error {
-	if db.closed {
+	if db == nil || db.closed {
 		return ErrDBClosed
 	}
 	return nil

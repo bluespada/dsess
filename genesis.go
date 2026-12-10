@@ -1,10 +1,12 @@
 package dsess
 
 import (
+	"bufio"
 	"bytes"
 	"encoding/json"
 	"errors"
 	"fmt"
+	"io"
 	"os"
 	"path/filepath"
 	"sort"
@@ -195,23 +197,33 @@ func readGenesisPayload(dir string) (genesisPayload, error) {
 }
 
 func readGenesisCellFromSealedSegment(dir string, segmentName string) (*Cell, error) {
-	segmentBytes, err := os.ReadFile(filepath.Join(dir, "segments", filepath.Base(segmentName)))
+	segmentFile, err := os.Open(filepath.Join(dir, "segments", filepath.Base(segmentName)))
 	if err != nil {
 		return nil, fmt.Errorf("%w: read sealed segment %s: %w", ErrStoreIO, segmentName, err)
 	}
-	for _, line := range splitRawLines(segmentBytes) {
-		if !bytes.HasSuffix(line, []byte("\n")) {
-			return nil, fmt.Errorf("%w: sealed segment %s has a partial first line", ErrCorruptStore, segmentName)
+	defer segmentFile.Close()
+	reader := bufio.NewReaderSize(segmentFile, 64*1024)
+	for {
+		line, readErr := reader.ReadBytes('\n')
+		if len(line) > 0 {
+			if !bytes.HasSuffix(line, []byte("\n")) {
+				return nil, fmt.Errorf("%w: sealed segment %s has a partial first line", ErrCorruptStore, segmentName)
+			}
+			var parsedLine sealedLine
+			if err := json.Unmarshal(line, &parsedLine); err != nil {
+				return nil, fmt.Errorf("%w: parse line in segment %s: %w", ErrCorruptStore, segmentName, err)
+			}
+			if parsedLine.Type != "seal" {
+				parsedCell := parsedLine.Cell
+				return &parsedCell, nil
+			}
 		}
-		var parsedLine sealedLine
-		if err := json.Unmarshal(line, &parsedLine); err != nil {
-			return nil, fmt.Errorf("%w: parse line in segment %s: %w", ErrCorruptStore, segmentName, err)
+		if readErr != nil {
+			if errors.Is(readErr, io.EOF) {
+				break
+			}
+			return nil, fmt.Errorf("%w: read sealed segment %s: %w", ErrStoreIO, segmentName, readErr)
 		}
-		if parsedLine.Type == "seal" {
-			continue
-		}
-		parsedCell := parsedLine.Cell
-		return &parsedCell, nil
 	}
 	return nil, fmt.Errorf("%w: sealed segment %s has no cell lines", ErrCorruptStore, segmentName)
 }
@@ -229,28 +241,39 @@ func readGenesisCellFromActiveSegment(dir string) (*Cell, error) {
 		return nil, fmt.Errorf("%w: multiple active segment files in %s: %s", ErrCorruptStore, activeDir, strings.Join(segmentNames, ", "))
 	}
 	segmentName := segmentNames[0]
-	activeBytes, err := os.ReadFile(filepath.Join(activeDir, segmentName))
+	segmentFile, err := os.Open(filepath.Join(activeDir, segmentName))
 	if err != nil {
 		return nil, fmt.Errorf("%w: read active segment: %w", ErrStoreIO, err)
 	}
+	defer segmentFile.Close()
+	reader := bufio.NewReaderSize(segmentFile, 64*1024)
 	var pendingCells []*Cell
-	for _, line := range splitRawLines(activeBytes) {
-		if !bytes.HasSuffix(line, []byte("\n")) {
-			break
-		}
-		var parsedLine activeLine
-		if err := json.Unmarshal(line, &parsedLine); err != nil {
-			return nil, fmt.Errorf("%w: parse active line: %w", ErrCorruptStore, err)
-		}
-		if parsedLine.Type == "commit" {
-			if genesisCell := findCommittedGenesisCell(pendingCells, parsedLine.IDs); genesisCell != nil {
-				return genesisCell, nil
+	for {
+		line, readErr := reader.ReadBytes('\n')
+		if len(line) > 0 {
+			if !bytes.HasSuffix(line, []byte("\n")) {
+				break
 			}
-			pendingCells = nil
-			continue
+			var parsedLine activeLine
+			if err := json.Unmarshal(line, &parsedLine); err != nil {
+				return nil, fmt.Errorf("%w: parse active line: %w", ErrCorruptStore, err)
+			}
+			if parsedLine.Type == "commit" {
+				if genesisCell := findCommittedGenesisCell(pendingCells, parsedLine.IDs); genesisCell != nil {
+					return genesisCell, nil
+				}
+				pendingCells = nil
+			} else {
+				parsedCell := parsedLine.Cell
+				pendingCells = append(pendingCells, &parsedCell)
+			}
 		}
-		parsedCell := parsedLine.Cell
-		pendingCells = append(pendingCells, &parsedCell)
+		if readErr != nil {
+			if errors.Is(readErr, io.EOF) {
+				break
+			}
+			return nil, fmt.Errorf("%w: read active segment: %w", ErrStoreIO, readErr)
+		}
 	}
 	return nil, fmt.Errorf("%w: genesis cell in active segment %s is not committed", ErrCorruptStore, segmentName)
 }
@@ -283,7 +306,10 @@ func extractGenesisPayload(cell *Cell) (genesisPayload, error) {
 	if err := json.Unmarshal(cell.Payload, &payload); err != nil {
 		return genesisPayload{}, fmt.Errorf("%w: parse genesis payload: %w", ErrCorruptStore, err)
 	}
-	if payload.Format != genesisFormat || len(payload.Contracts) == 0 {
+	if payload.Format != genesisFormat {
+		return genesisPayload{}, fmt.Errorf("%w: unsupported genesis format %d; the store must be recreated in a new store", ErrKindGenesisMismatch, payload.Format)
+	}
+	if len(payload.Contracts) == 0 {
 		return genesisPayload{}, fmt.Errorf("%w: pre-contract store must be recreated in a new store (stored format %d)", ErrKindGenesisMismatch, payload.Format)
 	}
 	return payload, nil

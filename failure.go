@@ -17,6 +17,9 @@ var ErrKindNotRegistered = errors.New("kind not registered")
 // ErrKindGenesisMismatch matches when supplied contracts differ from stored genesis contracts.
 var ErrKindGenesisMismatch = errors.New("genesis contract mismatch")
 
+// ErrPayloadLimitMismatch matches when a supplied payload limit differs from the limit recorded in genesis.
+var ErrPayloadLimitMismatch = errors.New("payload limit mismatch")
+
 // ErrVerifierRejected matches when a kind verifier rejects a candidate cell.
 var ErrVerifierRejected = errors.New("verifier rejected")
 

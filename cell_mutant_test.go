@@ -204,7 +204,7 @@ func TestShouldHashSpacedPayloadExactlyWhenPayloadSpacingDiffers_FR007(t *testin
 }
 
 func TestShouldRecordFormatTwoWhenGenesisCellCreated_FR008(t *testing.T) {
-	genesisCell, err := createGenesisCell(2049, 16777216, mustCanonicalizeBuiltinSetForTest(t).stored)
+	genesisCell, err := createGenesisCell(2049, 16777216, 16777216, mustCanonicalizeBuiltinSetForTest(t).stored)
 	if err != nil {
 		t.Fatalf("createGenesisCell: %v", err)
 	}
@@ -216,8 +216,8 @@ func TestShouldRecordFormatTwoWhenGenesisCellCreated_FR008(t *testing.T) {
 	if err := json.Unmarshal(genesisCell.Payload, &payload); err != nil {
 		t.Fatalf("unmarshal genesis payload: %v", err)
 	}
-	if payload.Format != 2 {
-		t.Fatalf("genesis format = %d, want 2", payload.Format)
+	if payload.Format != 3 {
+		t.Fatalf("genesis format = %d, want 3", payload.Format)
 	}
 	if payload.SealCells != 2049 {
 		t.Fatalf("genesis sealCells = %d, want 2049", payload.SealCells)

@@ -2,6 +2,7 @@ package dsess
 
 import (
 	"encoding/json"
+	"sync"
 	"testing"
 )
 
@@ -99,4 +100,80 @@ func TestIterPrefixSeqOrder_FR025(t *testing.T) {
 	if cells[2].Kind != kvDeleteKind {
 		t.Fatalf("last iterated kind = %q, want tombstone included", cells[2].Kind)
 	}
+}
+
+func TestShouldIterLeafPathOnlyAfterRewind_FR025_FR020(t *testing.T) {
+	db, err := OpenMemory(nil)
+	if err != nil {
+		t.Fatalf("OpenMemory: %v", err)
+	}
+	defer db.Close()
+	baseRef, err := db.Set("k", json.RawMessage(`"one"`))
+	if err != nil {
+		t.Fatalf("Set one: %v", err)
+	}
+	if _, err := db.Set("k", json.RawMessage(`"two"`)); err != nil {
+		t.Fatalf("Set two: %v", err)
+	}
+	if err := db.Rewind(baseRef); err != nil {
+		t.Fatalf("Rewind: %v", err)
+	}
+	if _, err := db.Set("k", json.RawMessage(`"three"`)); err != nil {
+		t.Fatalf("Set three: %v", err)
+	}
+	cells, err := db.Iter(IterOptions{Prefix: "k"})
+	if err != nil {
+		t.Fatalf("Iter: %v", err)
+	}
+	if len(cells) != 2 {
+		t.Fatalf("Iter count = %d, want 2 leaf-path cells", len(cells))
+	}
+	if string(cells[0].Payload) != `{"key":"k","value":"one"}` {
+		t.Fatalf("first iterated payload = %s, want one", cells[0].Payload)
+	}
+	if string(cells[1].Payload) != `{"key":"k","value":"three"}` {
+		t.Fatalf("second iterated payload = %s, want three", cells[1].Payload)
+	}
+}
+
+func TestShouldIterConcurrentlyAfterReopenWithoutDataRace_FR025(t *testing.T) {
+	storeDir := t.TempDir()
+	db := openDurableDBForTest(t, storeDir, nil)
+	baseRef, err := db.Set("k", json.RawMessage(`"one"`))
+	if err != nil {
+		t.Fatalf("Set one: %v", err)
+	}
+	if _, err := db.Set("k", json.RawMessage(`"two"`)); err != nil {
+		t.Fatalf("Set two: %v", err)
+	}
+	if err := db.Rewind(baseRef); err != nil {
+		t.Fatalf("Rewind: %v", err)
+	}
+	if _, err := db.Set("k", json.RawMessage(`"three"`)); err != nil {
+		t.Fatalf("Set three: %v", err)
+	}
+	if err := db.Close(); err != nil {
+		t.Fatalf("Close: %v", err)
+	}
+	reopenedDB := openDurableDBForTest(t, storeDir, nil)
+	defer reopenedDB.Close()
+	var waitGroup sync.WaitGroup
+	for workerIndex := 0; workerIndex < 8; workerIndex++ {
+		waitGroup.Add(1)
+		go func() {
+			defer waitGroup.Done()
+			for iteration := 0; iteration < 25; iteration++ {
+				cells, iterErr := reopenedDB.Iter(IterOptions{Prefix: "k"})
+				if iterErr != nil {
+					t.Errorf("Iter: %v", iterErr)
+					return
+				}
+				if len(cells) != 2 {
+					t.Errorf("Iter count = %d, want 2", len(cells))
+					return
+				}
+			}
+		}()
+	}
+	waitGroup.Wait()
 }

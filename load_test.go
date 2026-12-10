@@ -2,8 +2,10 @@ package dsess
 
 import (
 	"encoding/json"
+	"errors"
 	"os"
 	"path/filepath"
+	"strings"
 	"testing"
 	"time"
 )
@@ -19,11 +21,11 @@ func TestLoadQuarantinesOrphanCell_FR031(t *testing.T) {
 	if err := writeCurrentPointer(storeDir); err != nil {
 		t.Fatalf("write CURRENT: %v", err)
 	}
-	seedDB := createEmptyDB(true, storeDir, defaultSealCells, defaultSealBytes, mustCanonicalizeBuiltinSetForTest(t))
+	seedDB := createEmptyDB(true, storeDir, defaultSealCells, defaultSealBytes, defaultMaxPayloadBytes, mustCanonicalizeBuiltinSetForTest(t))
 	if err := appendManifestEdit(seedDB, manifestEdit{Type: "snapshot"}); err != nil {
 		t.Fatalf("append manifest snapshot: %v", err)
 	}
-	genesisCell, err := createGenesisCell(defaultSealCells, defaultSealBytes, mustCanonicalizeBuiltinSetForTest(t).stored)
+	genesisCell, err := createGenesisCell(defaultSealCells, defaultSealBytes, defaultMaxPayloadBytes, mustCanonicalizeBuiltinSetForTest(t).stored)
 	if err != nil {
 		t.Fatalf("create genesis: %v", err)
 	}
@@ -62,7 +64,7 @@ func TestLoadRecoversIncompleteFreshInit_FR001(t *testing.T) {
 	if err := os.MkdirAll(filepath.Join(storeDir, "active"), 0o755); err != nil {
 		t.Fatalf("mkdir active: %v", err)
 	}
-	seedDB := createEmptyDB(true, storeDir, defaultSealCells, defaultSealBytes, mustCanonicalizeBuiltinSetForTest(t))
+	seedDB := createEmptyDB(true, storeDir, defaultSealCells, defaultSealBytes, defaultMaxPayloadBytes, mustCanonicalizeBuiltinSetForTest(t))
 	if err := appendManifestEdit(seedDB, manifestEdit{Type: "snapshot"}); err != nil {
 		t.Fatalf("append manifest snapshot: %v", err)
 	}
@@ -125,7 +127,7 @@ func buildHandmadeStoreForLoadTest(t *testing.T) string {
 	if err := writeCurrentPointer(storeDir); err != nil {
 		t.Fatalf("write CURRENT: %v", err)
 	}
-	seedDB := createEmptyDB(true, storeDir, defaultSealCells, defaultSealBytes, mustCanonicalizeBuiltinSetForTest(t))
+	seedDB := createEmptyDB(true, storeDir, defaultSealCells, defaultSealBytes, defaultMaxPayloadBytes, mustCanonicalizeBuiltinSetForTest(t))
 	if err := appendManifestEdit(seedDB, manifestEdit{Type: "snapshot"}); err != nil {
 		t.Fatalf("append manifest snapshot: %v", err)
 	}
@@ -134,7 +136,7 @@ func buildHandmadeStoreForLoadTest(t *testing.T) string {
 
 func buildGenesisForLoadTest(t *testing.T) *Cell {
 	t.Helper()
-	genesisCell, err := createGenesisCell(defaultSealCells, defaultSealBytes, mustCanonicalizeBuiltinSetForTest(t).stored)
+	genesisCell, err := createGenesisCell(defaultSealCells, defaultSealBytes, defaultMaxPayloadBytes, mustCanonicalizeBuiltinSetForTest(t).stored)
 	if err != nil {
 		t.Fatalf("create genesis: %v", err)
 	}
@@ -153,7 +155,7 @@ func buildHandmadeStoreForTest(t *testing.T) string {
 	if err := writeCurrentPointer(storeDir); err != nil {
 		t.Fatalf("write CURRENT: %v", err)
 	}
-	seedDB := createEmptyDB(true, storeDir, defaultSealCells, defaultSealBytes, mustCanonicalizeBuiltinSetForTest(t))
+	seedDB := createEmptyDB(true, storeDir, defaultSealCells, defaultSealBytes, defaultMaxPayloadBytes, mustCanonicalizeBuiltinSetForTest(t))
 	if err := appendManifestEdit(seedDB, manifestEdit{Type: "snapshot"}); err != nil {
 		t.Fatalf("append manifest snapshot: %v", err)
 	}
@@ -176,4 +178,128 @@ func joinLinesForTest(t *testing.T, cells ...*Cell) []byte {
 		content = append(content, markerLine...)
 	}
 	return content
+}
+
+func TestShouldRejectDuplicateDepCellWhenLoadingActiveSegment_FR013(t *testing.T) {
+	storeDir := t.TempDir()
+	db := openDurableDBForTest(t, storeDir, nil)
+	targetRef, err := db.Set("target", json.RawMessage(`1`))
+	if err != nil {
+		t.Fatalf("Set target: %v", err)
+	}
+	craftedID, err := generateCellID()
+	if err != nil {
+		t.Fatalf("generate cell id: %v", err)
+	}
+	duplicateDepCell := &Cell{
+		ID:        craftedID,
+		ParentID:  db.leaf,
+		Seq:       db.nextSeq,
+		Timestamp: time.Now().UTC(),
+		Kind:      kvSetKind,
+		Payload:   json.RawMessage(`{"key":"dup","value":1}`),
+		Deps:      []Ref{targetRef, targetRef},
+	}
+	duplicateDepCell.ContentHash = ComputeCellHash(duplicateDepCell)
+	craftedLines := joinLinesForTest(t, duplicateDepCell)
+	if err := db.Close(); err != nil {
+		t.Fatalf("Close: %v", err)
+	}
+	appendRawBytesForTest(t, findSingleActiveSegmentPathForTest(t, storeDir), craftedLines)
+	if _, err := Open(storeDir, nil); !errors.Is(err, ErrCorruptStore) {
+		t.Fatalf("Open with duplicate dep cell error = %v, want ErrCorruptStore", err)
+	}
+}
+
+func TestShouldRejectReopenWithDifferentPayloadLimit_FR004_FR005_FR006(t *testing.T) {
+	storeDir := t.TempDir()
+	db := openDurableDBForTest(t, storeDir, &Options{MaxPayloadBytes: 1000})
+	if _, err := db.Set("k", json.RawMessage(`1`)); err != nil {
+		t.Fatalf("Set k: %v", err)
+	}
+	if err := db.Close(); err != nil {
+		t.Fatalf("Close: %v", err)
+	}
+	beforeSnapshot := snapshotStoreFilesForTest(t, storeDir)
+	_, err := Open(storeDir, &Options{MaxPayloadBytes: 2000})
+	if !errors.Is(err, ErrPayloadLimitMismatch) {
+		t.Fatalf("Open mismatched limit error = %v, want ErrPayloadLimitMismatch", err)
+	}
+	if errors.Is(err, ErrKindGenesisMismatch) {
+		t.Fatalf("Open mismatched limit error = %v, must differ from ErrKindGenesisMismatch", err)
+	}
+	afterSnapshot := snapshotStoreFilesForTest(t, storeDir)
+	if len(afterSnapshot) != len(beforeSnapshot) {
+		t.Fatalf("store file count after rejected open = %d, want %d", len(afterSnapshot), len(beforeSnapshot))
+	}
+	for path, content := range beforeSnapshot {
+		if afterSnapshot[path] != content {
+			t.Fatalf("store file %s changed after rejected open", path)
+		}
+	}
+	reopenedDB := openDurableDBForTest(t, storeDir, &Options{MaxPayloadBytes: 1000})
+	defer reopenedDB.Close()
+}
+
+func TestShouldLoadCellAbovePayloadLimitWhenOpening_FR015(t *testing.T) {
+	storeDir := buildHandmadeStoreForLoadTest(t)
+	genesisCell, err := createGenesisCell(defaultSealCells, defaultSealBytes, 10, mustCanonicalizeBuiltinSetForTest(t).stored)
+	if err != nil {
+		t.Fatalf("create genesis: %v", err)
+	}
+	bigPayload := `{"key":"big","value":"` + strings.Repeat("a", 64) + `"}`
+	bigCell := buildStagedCellForTest(t, Ref(genesisCell.ID), 1, bigPayload)
+	activeContent := joinLinesForTest(t, genesisCell, bigCell)
+	if err := os.WriteFile(buildFreshActiveSegmentPathForTest(t, storeDir), activeContent, 0o600); err != nil {
+		t.Fatalf("write active segment: %v", err)
+	}
+	db, err := Open(storeDir, &Options{MaxPayloadBytes: 10})
+	if err != nil {
+		t.Fatalf("Open store with oversized historical cell: %v", err)
+	}
+	defer db.Close()
+	value, ok, err := db.Get("big", GetOptions{})
+	if err != nil || !ok || string(value) != `"`+strings.Repeat("a", 64)+`"` {
+		t.Fatalf("Get big = %s, %v, %v", value, ok, err)
+	}
+}
+
+func TestShouldRejectFormat2GenesisWhenOpening_FR007(t *testing.T) {
+	storeDir := buildHandmadeStoreForLoadTest(t)
+	genesisCell, err := createGenesisCell(defaultSealCells, defaultSealBytes, defaultMaxPayloadBytes, mustCanonicalizeBuiltinSetForTest(t).stored)
+	if err != nil {
+		t.Fatalf("create genesis: %v", err)
+	}
+	var payload genesisPayload
+	if err := json.Unmarshal(genesisCell.Payload, &payload); err != nil {
+		t.Fatalf("parse genesis payload: %v", err)
+	}
+	payload.Format = 2
+	payload.MaxPayloadBytes = 0
+	payloadBytes, err := json.Marshal(payload)
+	if err != nil {
+		t.Fatalf("marshal format 2 genesis payload: %v", err)
+	}
+	genesisCell.Payload = payloadBytes
+	genesisCell.ContentHash = ComputeCellHash(genesisCell)
+	activeContent := joinLinesForTest(t, genesisCell)
+	if err := os.WriteFile(buildFreshActiveSegmentPathForTest(t, storeDir), activeContent, 0o600); err != nil {
+		t.Fatalf("write active segment: %v", err)
+	}
+	if err := os.WriteFile(filepath.Join(storeDir, "LOCK"), nil, 0o600); err != nil {
+		t.Fatalf("write LOCK: %v", err)
+	}
+	beforeSnapshot := snapshotStoreFilesForTest(t, storeDir)
+	if _, err := Open(storeDir, nil); !errors.Is(err, ErrKindGenesisMismatch) {
+		t.Fatalf("Open format 2 genesis error = %v, want ErrKindGenesisMismatch", err)
+	}
+	afterSnapshot := snapshotStoreFilesForTest(t, storeDir)
+	if len(afterSnapshot) != len(beforeSnapshot) {
+		t.Fatalf("store file count after rejected open = %d, want %d", len(afterSnapshot), len(beforeSnapshot))
+	}
+	for path, content := range beforeSnapshot {
+		if afterSnapshot[path] != content {
+			t.Fatalf("store file %s changed after rejected open", path)
+		}
+	}
 }

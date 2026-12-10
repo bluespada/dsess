@@ -53,6 +53,9 @@ func initializeDurableDB(db *DB) error {
 	if err := compareGenesisContracts(effectiveContracts, db.storedContracts); err != nil {
 		return err
 	}
+	if genesis.MaxPayloadBytes != db.maxPayloadBytes {
+		return fmt.Errorf("%w: payload limit mismatch: stored %d, supplied %d", ErrPayloadLimitMismatch, genesis.MaxPayloadBytes, db.maxPayloadBytes)
+	}
 	return loadExistingStore(db)
 }
 
@@ -86,7 +89,7 @@ func initializeFreshStore(db *DB) error {
 	if err := appendManifestEdit(db, manifestEdit{Type: "snapshot"}); err != nil {
 		return err
 	}
-	genesisCell, err := createGenesisCell(db.sealCells, db.sealBytes, db.storedContracts)
+	genesisCell, err := createGenesisCell(db.sealCells, db.sealBytes, db.maxPayloadBytes, db.storedContracts)
 	if err != nil {
 		return err
 	}
@@ -166,7 +169,7 @@ func loadExistingStore(db *DB) error {
 	if err := openActiveFile(db); err != nil {
 		return err
 	}
-	committedBytes, activeFileSize, err := loadCommittedActiveSegment(db, &expectedSeq)
+	committedBytes, duplicateBytes, activeFileSize, err := loadCommittedActiveSegment(db, &expectedSeq)
 	if err != nil {
 		return err
 	}
@@ -178,11 +181,19 @@ func loadExistingStore(db *DB) error {
 			return fmt.Errorf("%w: sync active segment: %w", ErrStoreIO, err)
 		}
 	}
-	if _, err := db.activeFile.Seek(committedBytes, io.SeekStart); err != nil {
-		return fmt.Errorf("%w: seek active segment: %w", ErrStoreIO, err)
-	}
-	db.activeBytes = committedBytes
 	db.nextSeq = expectedSeq
+	if duplicateBytes > 0 {
+		activeBytes, err := rotateActiveSegmentAfterDuplicateLoad(db, duplicateBytes, committedBytes)
+		if err != nil {
+			return err
+		}
+		db.activeBytes = activeBytes
+	} else {
+		if _, err := db.activeFile.Seek(committedBytes, io.SeekStart); err != nil {
+			return fmt.Errorf("%w: seek active segment: %w", ErrStoreIO, err)
+		}
+		db.activeBytes = committedBytes
+	}
 	if len(db.order) > 0 {
 		db.leaf = db.order[len(db.order)-1]
 	}
@@ -190,28 +201,6 @@ func loadExistingStore(db *DB) error {
 	applyLatestForkEditLeaf(db, latestForkEdit, latestForkEditSeq)
 	rebuildKVView(db)
 	return nil
-}
-
-func applyLatestForkEditLeaf(db *DB, latestForkEdit *manifestEdit, latestForkEditSeq int64) {
-	if latestForkEdit == nil || len(latestForkEdit.Contracts) == 0 {
-		return
-	}
-	if db.nextSeq > latestForkEditSeq {
-		return
-	}
-	for _, cellID := range db.order {
-		cell := db.byID[cellID]
-		if cell == nil || cell.Kind != forkKind {
-			continue
-		}
-		var payload forkPayload
-		if err := json.Unmarshal(cell.Payload, &payload); err == nil && payload.LevelID == latestForkEdit.LevelID {
-			return
-		}
-	}
-	if _, exists := db.byID[latestForkEdit.FromRef]; exists {
-		db.leaf = latestForkEdit.FromRef
-	}
 }
 
 func loadSealedSegment(db *DB, edit manifestEdit, expectedSeq *int64) error {
@@ -300,51 +289,72 @@ type sealedLine struct {
 	Cell
 }
 
-func loadCommittedActiveSegment(db *DB, expectedSeq *int64) (int64, int64, error) {
+func loadCommittedActiveSegment(db *DB, expectedSeq *int64) (int64, int64, int64, error) {
 	if _, err := db.activeFile.Seek(0, io.SeekStart); err != nil {
-		return 0, 0, fmt.Errorf("%w: seek active segment: %w", ErrStoreIO, err)
+		return 0, 0, 0, fmt.Errorf("%w: seek active segment: %w", ErrStoreIO, err)
 	}
-	activeBytesAll, err := io.ReadAll(db.activeFile)
+	activeStat, err := db.activeFile.Stat()
 	if err != nil {
-		return 0, 0, fmt.Errorf("%w: read active segment: %w", ErrStoreIO, err)
+		return 0, 0, 0, fmt.Errorf("%w: stat active segment: %w", ErrStoreIO, err)
 	}
-	fileSize := int64(len(activeBytesAll))
-	lines := splitRawLines(activeBytesAll)
+	reader := bufio.NewReaderSize(db.activeFile, 64*1024)
 	var pendingCells []*Cell
 	var committedBytes int64
+	var duplicateBytes int64
 	var offset int64
-	for _, line := range lines {
+	seenNewCell := false
+	for {
+		line, readErr := reader.ReadBytes('\n')
+		if len(line) == 0 {
+			if readErr != nil && !errors.Is(readErr, io.EOF) {
+				return 0, 0, 0, fmt.Errorf("%w: read active segment: %w", ErrStoreIO, readErr)
+			}
+			break
+		}
 		if !bytes.HasSuffix(line, []byte("\n")) {
 			break
 		}
 		var parsedLine activeLine
 		if err := json.Unmarshal(line, &parsedLine); err != nil {
-			return 0, 0, fmt.Errorf("%w: parse active line: %w", ErrCorruptStore, err)
+			return 0, 0, 0, fmt.Errorf("%w: parse active line: %w", ErrCorruptStore, err)
 		}
+		offset += int64(len(line))
 		if parsedLine.Type == "commit" {
 			if len(parsedLine.IDs) != len(pendingCells) {
-				return 0, 0, fmt.Errorf("%w: commit marker covers %d cells for %d pending lines", ErrCorruptStore, len(parsedLine.IDs), len(pendingCells))
+				return 0, 0, 0, fmt.Errorf("%w: commit marker covers %d cells for %d pending lines", ErrCorruptStore, len(parsedLine.IDs), len(pendingCells))
 			}
+			batchHasDuplicateCell := false
+			batchHasNewCell := false
 			for index, cell := range pendingCells {
 				if parsedLine.IDs[index] != cell.ID {
-					return 0, 0, fmt.Errorf("%w: commit marker id mismatch at pending index %d", ErrCorruptStore, index)
+					return 0, 0, 0, fmt.Errorf("%w: commit marker id mismatch at pending index %d", ErrCorruptStore, index)
 				}
-			}
-			for _, cell := range pendingCells {
+				if cell.Seq < *expectedSeq {
+					if err := validateDuplicateSealedCell(db, cell); err != nil {
+						return 0, 0, 0, err
+					}
+					batchHasDuplicateCell = true
+					continue
+				}
 				if err := indexLoadedCell(db, cell, expectedSeq); err != nil {
-					return 0, 0, err
+					return 0, 0, 0, err
 				}
+				batchHasNewCell = true
 			}
 			pendingCells = nil
-			offset += int64(len(line))
 			committedBytes = offset
+			if batchHasDuplicateCell && !batchHasNewCell && !seenNewCell {
+				duplicateBytes = offset
+			}
+			if batchHasNewCell {
+				seenNewCell = true
+			}
 			continue
 		}
 		parsedCell := parsedLine.Cell
 		pendingCells = append(pendingCells, &parsedCell)
-		offset += int64(len(line))
 	}
-	return committedBytes, fileSize, nil
+	return committedBytes, duplicateBytes, activeStat.Size(), nil
 }
 
 type activeLine struct {
@@ -395,18 +405,30 @@ func indexLoadedCell(db *DB, cell *Cell, expectedSeq *int64) error {
 	if db.seenIDs[cell.ID] {
 		return fmt.Errorf("%w: duplicate cell id %s", ErrCorruptStore, cell.ID)
 	}
+	stagedDeps := make(map[string]bool, len(cell.Deps))
 	for _, depRef := range cell.Deps {
-		if !db.seenIDs[string(depRef)] {
-			return fmt.Errorf("%w: cell %s dep %q does not resolve", ErrCorruptStore, cell.ID, string(depRef))
+		depID := string(depRef)
+		if stagedDeps[depID] {
+			return fmt.Errorf("%w: cell %s dep %q is duplicated", ErrCorruptStore, cell.ID, depID)
+		}
+		stagedDeps[depID] = true
+		if !db.seenIDs[depID] {
+			return fmt.Errorf("%w: cell %s dep %q does not resolve", ErrCorruptStore, cell.ID, depID)
 		}
 	}
 	stagedConsumes := make(map[string]bool, len(cell.Consumes))
 	for _, consumedRef := range cell.Consumes {
 		consumedID := string(consumedRef)
+		if consumedID == cell.ID {
+			return fmt.Errorf("%w: cell %s consumes itself", ErrCorruptStore, cell.ID)
+		}
 		if db.consumed[consumedID] || stagedConsumes[consumedID] {
 			return fmt.Errorf("%w: %w: cell %s consumes ref %q already consumed", ErrCorruptStore, ErrAlreadyConsumed, cell.ID, consumedID)
 		}
 		stagedConsumes[consumedID] = true
+	}
+	for consumedID := range stagedConsumes {
+		db.consumed[consumedID] = true
 	}
 	db.seenIDs[cell.ID] = true
 	if cell.ParentID != "" {

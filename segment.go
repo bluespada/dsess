@@ -135,6 +135,71 @@ func collectSealCells(db *DB) []*Cell {
 	return cells
 }
 
+func validateDuplicateSealedCell(db *DB, cell *Cell) error {
+	existingCell := db.byID[cell.ID]
+	if existingCell == nil {
+		for _, quarantinedCell := range db.quarantined {
+			if quarantinedCell.ID == cell.ID {
+				existingCell = quarantinedCell
+				break
+			}
+		}
+	}
+	if existingCell == nil {
+		return fmt.Errorf("%w: active cell %s duplicates seq %d with no sealed cell", ErrCorruptStore, cell.ID, cell.Seq)
+	}
+	if existingCell.Seq != cell.Seq || existingCell.ParentID != cell.ParentID || existingCell.Kind != cell.Kind || !existingCell.Timestamp.Equal(cell.Timestamp) || !bytes.Equal(existingCell.Payload, cell.Payload) || !matchesCellRefs(existingCell.Deps, cell.Deps) || !matchesCellRefs(existingCell.Consumes, cell.Consumes) || existingCell.ContentHash != cell.ContentHash || cell.ContentHash != ComputeCellHash(cell) {
+		return fmt.Errorf("%w: active cell %s diverges from sealed cell at seq %d", ErrCorruptStore, cell.ID, cell.Seq)
+	}
+	return nil
+}
+
+func matchesCellRefs(leftRefs []Ref, rightRefs []Ref) bool {
+	if len(leftRefs) != len(rightRefs) {
+		return false
+	}
+	for index := range leftRefs {
+		if leftRefs[index] != rightRefs[index] {
+			return false
+		}
+	}
+	return true
+}
+
+func rotateActiveSegmentAfterDuplicateLoad(db *DB, duplicateBytes int64, committedBytes int64) (int64, error) {
+	trailingBytes := make([]byte, committedBytes-duplicateBytes)
+	if len(trailingBytes) > 0 {
+		if _, err := db.activeFile.ReadAt(trailingBytes, duplicateBytes); err != nil {
+			return 0, fmt.Errorf("%w: read duplicate active segment tail: %w", ErrStoreIO, err)
+		}
+	}
+	if err := db.activeFile.Close(); err != nil {
+		return 0, fmt.Errorf("%w: close duplicate active segment: %w", ErrStoreIO, err)
+	}
+	db.activeFile = nil
+	oldSegmentPath := filepath.Join(db.dir, "active", db.activeSegment)
+	if err := os.Remove(oldSegmentPath); err != nil && !os.IsNotExist(err) {
+		return 0, fmt.Errorf("%w: remove duplicate active segment: %w", ErrStoreIO, err)
+	}
+	nextSegmentName, err := newLevelSegmentName()
+	if err != nil {
+		return 0, err
+	}
+	db.activeSegment = nextSegmentName
+	if err := openActiveFile(db); err != nil {
+		return 0, err
+	}
+	if len(trailingBytes) > 0 {
+		if _, err := db.activeFile.Write(trailingBytes); err != nil {
+			return 0, fmt.Errorf("%w: write rotated active segment: %w", ErrStoreIO, err)
+		}
+		if err := db.activeFile.Sync(); err != nil {
+			return 0, fmt.Errorf("%w: sync rotated active segment: %w", ErrStoreIO, err)
+		}
+	}
+	return int64(len(trailingBytes)), nil
+}
+
 func writeSealedSegment(db *DB, segmentName string, sealedCells []*Cell, seqLo int64, seqHi int64) (string, error) {
 	segmentsDir := filepath.Join(db.dir, "segments")
 	segmentPath := filepath.Join(segmentsDir, segmentName)

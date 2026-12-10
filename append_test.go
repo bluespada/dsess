@@ -3,8 +3,10 @@ package dsess
 import (
 	"bytes"
 	"encoding/json"
+	"errors"
 	"os"
 	"path/filepath"
+	"strings"
 	"testing"
 	"time"
 )
@@ -221,4 +223,106 @@ func splitNonEmptyLines(rawBytes []byte) [][]byte {
 		lines = append(lines, trimmed)
 	}
 	return lines
+}
+
+func TestShouldRejectSharedDepAcrossBatchCells_FR013(t *testing.T) {
+	db, err := OpenMemory(&Options{Contracts: []Contract{{Name: "note", Version: 1, Prototype: struct {
+		Key   string `json:"key"`
+		Value int    `json:"value"`
+	}{}}}})
+	if err != nil {
+		t.Fatalf("OpenMemory: %v", err)
+	}
+	defer db.Close()
+	targetRef, err := db.Set("target", json.RawMessage(`1`))
+	if err != nil {
+		t.Fatalf("Set target: %v", err)
+	}
+	_, err = db.AppendBatch([]CellInput{
+		{Kind: "note", Payload: json.RawMessage(`{"key":"x","value":2}`), Deps: []Ref{targetRef}},
+		{Kind: "note", Payload: json.RawMessage(`{"key":"y","value":3}`), Deps: []Ref{targetRef}},
+	})
+	if !errors.Is(err, ErrInvalidInput) {
+		t.Fatalf("AppendBatch shared dep error = %v, want ErrInvalidInput", err)
+	}
+}
+
+func openPayloadLimitDBForTest(t *testing.T, limit int64) *DB {
+	t.Helper()
+	db, err := OpenMemory(&Options{
+		MaxPayloadBytes: limit,
+		Contracts: []Contract{{Name: "note", Version: 1, Prototype: struct {
+			K string `json:"k"`
+		}{}}},
+	})
+	if err != nil {
+		t.Fatalf("OpenMemory: %v", err)
+	}
+	t.Cleanup(func() { db.Close() })
+	return db
+}
+
+func TestShouldAcceptPayloadAtLimitAndRejectAboveLimit_FR008_FR009_FR010_FR013(t *testing.T) {
+	db := openPayloadLimitDBForTest(t, 14)
+	ref, err := db.Append("note", json.RawMessage(`{"k":"abcdef"}`))
+	if err != nil {
+		t.Fatalf("Append payload at limit: %v", err)
+	}
+	leafBefore := db.leaf
+	orderBefore := len(db.order)
+	if _, err := db.Append("note", json.RawMessage(`{"k":"abcdefg"}`)); !errors.Is(err, ErrInvalidInput) {
+		t.Fatalf("Append payload above limit error = %v, want ErrInvalidInput", err)
+	}
+	if db.leaf != leafBefore {
+		t.Fatalf("leaf after oversized append = %q, want %q", db.leaf, leafBefore)
+	}
+	if len(db.order) != orderBefore {
+		t.Fatalf("cell count after oversized append = %d, want %d", len(db.order), orderBefore)
+	}
+	if string(ref) != db.leaf {
+		t.Fatalf("accepted ref = %q, want leaf %q", ref, db.leaf)
+	}
+}
+
+func TestShouldRejectWholeBatchWhenOnePayloadExceedsLimit_FR011(t *testing.T) {
+	db := openPayloadLimitDBForTest(t, 14)
+	orderBefore := len(db.order)
+	_, err := db.AppendBatch([]CellInput{
+		{Kind: "note", Payload: json.RawMessage(`{"k":"abcde"}`)},
+		{Kind: "note", Payload: json.RawMessage(`{"k":"abcdefg"}`)},
+	})
+	if !errors.Is(err, ErrInvalidInput) {
+		t.Fatalf("AppendBatch oversized error = %v, want ErrInvalidInput", err)
+	}
+	if len(db.order) != orderBefore {
+		t.Fatalf("cell count after rejected batch = %d, want %d", len(db.order), orderBefore)
+	}
+}
+
+func TestShouldNotCountDepsTowardPayloadLimit_FR014(t *testing.T) {
+	db := openPayloadLimitDBForTest(t, 14)
+	targetRef, err := db.Append("note", json.RawMessage(`{"k":"abcdef"}`))
+	if err != nil {
+		t.Fatalf("Append target: %v", err)
+	}
+	if _, err := db.AppendBatch([]CellInput{
+		{Kind: "note", Payload: json.RawMessage(`{"k":"abcdef"}`), Deps: []Ref{targetRef}},
+	}); err != nil {
+		t.Fatalf("Append payload at limit with dep: %v", err)
+	}
+}
+
+func TestShouldRejectOversizedSetValue_FR012(t *testing.T) {
+	db := openPayloadLimitDBForTest(t, 64)
+	if _, err := db.Set("k", json.RawMessage(`"small"`)); err != nil {
+		t.Fatalf("Set small: %v", err)
+	}
+	oversizedValue := json.RawMessage(`"` + strings.Repeat("a", 100) + `"`)
+	if _, err := db.Set("k", oversizedValue); !errors.Is(err, ErrInvalidInput) {
+		t.Fatalf("Set oversized error = %v, want ErrInvalidInput", err)
+	}
+	value, ok, err := db.Get("k", GetOptions{})
+	if err != nil || !ok || string(value) != `"small"` {
+		t.Fatalf("Get after rejected Set = %s, %v, %v, want small", value, ok, err)
+	}
 }

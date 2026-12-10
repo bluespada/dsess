@@ -138,3 +138,59 @@ func TestFindLeafPathScopeExcludesSibling_FR022(t *testing.T) {
 		t.Fatalf("Find on leaf path returned sibling-only hits: %+v", hits)
 	}
 }
+
+func TestShouldNotResurrectDeletedKeyWhenFindingByPrefixAndKind_FR023_FR024(t *testing.T) {
+	db, err := OpenMemory(nil)
+	if err != nil {
+		t.Fatalf("OpenMemory: %v", err)
+	}
+	defer db.Close()
+	if _, err := db.Set("k:gone", json.RawMessage(`"v1"`)); err != nil {
+		t.Fatalf("Set k:gone: %v", err)
+	}
+	if _, err := db.Delete("k:gone"); err != nil {
+		t.Fatalf("Delete k:gone: %v", err)
+	}
+	if _, err := db.Set("k:live", json.RawMessage(`"v2"`)); err != nil {
+		t.Fatalf("Set k:live: %v", err)
+	}
+	hits, err := db.Find(FindQuery{Prefix: "k:", Kind: "kv.set"})
+	if err != nil {
+		t.Fatalf("Find prefix and kind: %v", err)
+	}
+	if len(hits) != 1 {
+		t.Fatalf("prefix and kind hit count = %d, want 1 live key", len(hits))
+	}
+	var payload kvSetPayload
+	if err := json.Unmarshal(hits[0].Cell.Payload, &payload); err != nil {
+		t.Fatalf("parse hit payload: %v", err)
+	}
+	if payload.Key != "k:live" || string(payload.Value) != `"v2"` {
+		t.Fatalf("hit = %s %s, want k:live v2", payload.Key, payload.Value)
+	}
+}
+
+func TestShouldExcludeGenesisWhenFindingByText_FR022(t *testing.T) {
+	db, err := OpenMemory(nil)
+	if err != nil {
+		t.Fatalf("OpenMemory: %v", err)
+	}
+	defer db.Close()
+	if _, err := db.Set("doc", json.RawMessage(`{"title":"hello world"}`)); err != nil {
+		t.Fatalf("Set doc: %v", err)
+	}
+	hits, err := db.Find(FindQuery{Text: "format"})
+	if err != nil {
+		t.Fatalf("Find text format: %v", err)
+	}
+	if len(hits) != 0 {
+		t.Fatalf("Find text format returned %d hits, want 0", len(hits))
+	}
+	hits, err = db.Find(FindQuery{Text: "hello"})
+	if err != nil {
+		t.Fatalf("Find text hello: %v", err)
+	}
+	if len(hits) != 1 {
+		t.Fatalf("Find text hello returned %d hits, want 1", len(hits))
+	}
+}

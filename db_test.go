@@ -455,3 +455,140 @@ func TestOpenMemoryCreatesNoFilesAndCloseRejectsOps_FR002(t *testing.T) {
 		t.Fatalf("working dir entries after Close = %v, want none", entries)
 	}
 }
+
+func TestShouldReturnErrDBClosedForNilDBWhenGetting_FR015(t *testing.T) {
+	var nilDB *DB
+	if _, _, err := nilDB.Get("k", GetOptions{}); !errors.Is(err, ErrDBClosed) {
+		t.Fatalf("nil DB Get error = %v, want ErrDBClosed", err)
+	}
+	if err := nilDB.Close(); !errors.Is(err, ErrDBClosed) {
+		t.Fatalf("nil DB Close error = %v, want ErrDBClosed", err)
+	}
+}
+
+func parseGenesisPayloadForTest(t *testing.T, db *DB) genesisPayload {
+	t.Helper()
+	genesisCell := db.byID[db.order[0]]
+	if genesisCell == nil {
+		t.Fatal("genesis cell missing")
+	}
+	var payload genesisPayload
+	if err := json.Unmarshal(genesisCell.Payload, &payload); err != nil {
+		t.Fatalf("parse genesis payload: %v", err)
+	}
+	return payload
+}
+
+func TestShouldRecordDefaultPayloadLimitInGenesis_FR001_FR003(t *testing.T) {
+	db, err := OpenMemory(nil)
+	if err != nil {
+		t.Fatalf("OpenMemory: %v", err)
+	}
+	defer db.Close()
+	payload := parseGenesisPayloadForTest(t, db)
+	if payload.MaxPayloadBytes != 16777216 {
+		t.Fatalf("genesis payload limit = %d, want 16777216", payload.MaxPayloadBytes)
+	}
+}
+
+func TestShouldRecordExplicitPayloadLimitInGenesis_FR003(t *testing.T) {
+	db, err := OpenMemory(&Options{MaxPayloadBytes: 12345})
+	if err != nil {
+		t.Fatalf("OpenMemory: %v", err)
+	}
+	defer db.Close()
+	payload := parseGenesisPayloadForTest(t, db)
+	if payload.MaxPayloadBytes != 12345 {
+		t.Fatalf("genesis payload limit = %d, want 12345", payload.MaxPayloadBytes)
+	}
+}
+
+func TestShouldCreateStoreWithOneBytePayloadLimit_FR016(t *testing.T) {
+	db, err := OpenMemory(&Options{MaxPayloadBytes: 1})
+	if err != nil {
+		t.Fatalf("OpenMemory with 1-byte limit: %v", err)
+	}
+	defer db.Close()
+	payload := parseGenesisPayloadForTest(t, db)
+	if payload.MaxPayloadBytes != 1 {
+		t.Fatalf("genesis payload limit = %d, want 1", payload.MaxPayloadBytes)
+	}
+}
+
+func TestShouldRejectNegativePayloadLimitWhenOpening_FR002(t *testing.T) {
+	if _, err := OpenMemory(&Options{MaxPayloadBytes: -1}); !errors.Is(err, ErrInvalidInput) {
+		t.Fatalf("OpenMemory negative limit error = %v, want ErrInvalidInput", err)
+	}
+	storeDir := filepath.Join(t.TempDir(), "store")
+	if _, err := Open(storeDir, &Options{MaxPayloadBytes: -5}); !errors.Is(err, ErrInvalidInput) {
+		t.Fatalf("Open negative limit error = %v, want ErrInvalidInput", err)
+	}
+	if _, err := os.Stat(storeDir); !os.IsNotExist(err) {
+		t.Fatalf("store dir stat err = %v, want not exist", err)
+	}
+}
+
+func TestShouldApplyForkWhenForkCellWriteFailsAfterManifestEdit_FR010(t *testing.T) {
+	storeDir := t.TempDir()
+	alphaPrototype := struct {
+		Text string `json:"text"`
+	}{}
+	betaPrototype := struct {
+		Text string `json:"text"`
+	}{}
+	gammaPrototype := struct {
+		Count int `json:"count"`
+	}{}
+	initialContracts := []Contract{
+		{Name: "fork.alpha", Version: 1, Prototype: alphaPrototype},
+		{Name: "fork.beta", Version: 1, Prototype: betaPrototype},
+	}
+	replacementContracts := []Contract{
+		{Name: "fork.alpha", Version: 1, Prototype: alphaPrototype},
+		{Name: "fork.gamma", Version: 1, Prototype: gammaPrototype},
+	}
+	db := openDurableDBForTest(t, storeDir, &Options{Contracts: initialContracts})
+	alphaRef, err := db.Append("fork.alpha", json.RawMessage(`{"text":"a1"}`))
+	if err != nil {
+		t.Fatalf("Append fork.alpha: %v", err)
+	}
+	if _, err := db.Set("k", json.RawMessage(`"v1"`)); err != nil {
+		t.Fatalf("Set k: %v", err)
+	}
+	if err := db.SealActiveSegment(); err != nil {
+		t.Fatalf("SealActiveSegment: %v", err)
+	}
+	activePath := findSingleActiveSegmentPathForTest(t, storeDir)
+	readOnlyFile, err := os.Open(activePath)
+	if err != nil {
+		t.Fatalf("open active segment read-only: %v", err)
+	}
+	goodActiveFile := db.activeFile
+	db.activeFile = readOnlyFile
+	forkErr := db.Fork(alphaRef, replacementContracts)
+	readOnlyFile.Close()
+	db.activeFile = goodActiveFile
+	if !errors.Is(forkErr, ErrStoreIO) {
+		t.Fatalf("Fork error = %v, want ErrStoreIO", forkErr)
+	}
+	if db.leaf != string(alphaRef) {
+		t.Fatalf("leaf after failed fork cell write = %q, want fork source %q", db.leaf, alphaRef)
+	}
+	if _, err := db.Append("fork.gamma", json.RawMessage(`{"count":9}`)); err != nil {
+		t.Fatalf("Append fork.gamma after failed fork cell write: %v", err)
+	}
+	if _, err := db.Append("fork.beta", json.RawMessage(`{"text":"b2"}`)); err == nil {
+		t.Fatal("Append fork.beta after failed fork cell write succeeded, want unregistered error")
+	}
+	if err := db.Close(); err != nil {
+		t.Fatalf("Close: %v", err)
+	}
+	reopenedDB := openDurableDBForTest(t, storeDir, &Options{Contracts: replacementContracts})
+	defer reopenedDB.Close()
+	if _, err := reopenedDB.Append("fork.gamma", json.RawMessage(`{"count":10}`)); err != nil {
+		t.Fatalf("Append fork.gamma after reopen: %v", err)
+	}
+	if _, err := reopenedDB.Append("fork.beta", json.RawMessage(`{"text":"b3"}`)); err == nil {
+		t.Fatal("Append fork.beta after reopen succeeded, want unregistered error")
+	}
+}

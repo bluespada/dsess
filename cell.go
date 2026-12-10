@@ -41,14 +41,15 @@ const (
 
 const (
 	cellHashContext = "github.com/bluespada/dsess 2026-12-10 cell content hash v2"
-	genesisFormat   = 2
+	genesisFormat   = 3
 )
 
 type genesisPayload struct {
-	Format    int              `json:"format"`
-	SealCells int              `json:"sealCells"`
-	SealBytes int64            `json:"sealBytes"`
-	Contracts []storedContract `json:"contracts,omitempty"`
+	Format          int              `json:"format"`
+	SealCells       int              `json:"sealCells"`
+	SealBytes       int64            `json:"sealBytes"`
+	MaxPayloadBytes int64            `json:"maxPayloadBytes"`
+	Contracts       []storedContract `json:"contracts,omitempty"`
 }
 
 // ComputeCellHash returns the 32-byte hex BLAKE3 derive-key digest over length-prefixed ID, ParentID, decimal Seq, RFC3339Nano Timestamp, Kind, counted Deps, counted Consumes, and raw Payload fields. ComputeCellHash returns an empty string for a nil cell.
@@ -116,12 +117,12 @@ func copyRefs(refs []Ref) []Ref {
 	return copiedRefs
 }
 
-func createGenesisCell(sealCells int, sealBytes int64, contracts []storedContract) (*Cell, error) {
+func createGenesisCell(sealCells int, sealBytes int64, maxPayloadBytes int64, contracts []storedContract) (*Cell, error) {
 	cellID, err := generateCellID()
 	if err != nil {
 		return nil, err
 	}
-	payload, err := json.Marshal(genesisPayload{Format: genesisFormat, SealCells: sealCells, SealBytes: sealBytes, Contracts: contracts})
+	payload, err := json.Marshal(genesisPayload{Format: genesisFormat, SealCells: sealCells, SealBytes: sealBytes, MaxPayloadBytes: maxPayloadBytes, Contracts: contracts})
 	if err != nil {
 		return nil, fmt.Errorf("%w: marshal genesis payload: %w", ErrMarshalFailed, err)
 	}

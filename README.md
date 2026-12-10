@@ -58,6 +58,7 @@ Recorded numbers live in benchmarks/RESULTS.md. In the format v2 run, in-memory 
 
 - Linux only; one writer process at a time; no read-only viewer mode.
 - Single-goroutine by contract: serialize calls yourself or confine each DB to one goroutine — see examples/concurrent-use.
+- Payloads are capped per cell at 16 MiB by default (`Options.MaxPayloadBytes`); the resolved limit is recorded in the genesis record, and reopening with a different limit fails. Stores in the previous genesis format are rejected; create a new store.
 - Cells stay in memory indexes; sealed segments only grow, so compaction is caller-run into a fork or a new store.
 - Pre-contract SHA-256 stores are rejected cleanly for recreation; there is no automatic migration.
 

@@ -241,7 +241,7 @@ func TestShouldMatchGenesisMismatchWhenGenesisFormatIsLegacy_FR008(t *testing.T)
 	if !errors.Is(err, ErrKindGenesisMismatch) {
 		t.Fatalf("legacy genesis open error = %v, want ErrKindGenesisMismatch", err)
 	}
-	if !strings.Contains(err.Error(), "pre-contract store must be recreated in a new store") {
+	if !strings.Contains(err.Error(), "must be recreated in a new store") {
 		t.Fatalf("legacy genesis open error = %q, want recreation direction", err.Error())
 	}
 	snapshotAfter := snapshotStoreFilesForTest(t, storeDir)

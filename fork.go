@@ -25,7 +25,7 @@ type forkContractSelection struct {
 	runtime map[string]runtimeContract
 }
 
-// Fork seals the active segment, records a fork header in a new level, and sets the leaf to ref. Fork records the contracts effective at ref when contracts is empty and the canonical replacement set when contracts is non-empty. Fork returns an error for a closed DB, a pending seal failure, a missing ref, a replacement contract whose changed hash lacks a greater version, or a snapshot kind unavailable in the current contracts. A sealing failure after the fork cell commits applies the fork and returns the error.
+// Fork seals the active segment, records a fork header in a new level, and sets the leaf to ref. Fork records the contracts effective at ref when contracts is empty and the canonical replacement set when contracts is non-empty. Fork returns an error for a closed DB, a pending seal failure, a missing ref, a replacement contract whose changed hash lacks a greater version, or a snapshot kind unavailable in the current contracts. A durable write failure after the fork manifest edit still applies the fork in this DB and returns the error. A sealing failure after the fork cell commits applies the fork and returns the error.
 func (db *DB) Fork(ref Ref, contracts []Contract) error {
 	if err := requireOpenDB(db); err != nil {
 		return err
@@ -40,7 +40,7 @@ func (db *DB) Fork(ref Ref, contracts []Contract) error {
 	return executeFork(db, targetCell, contracts)
 }
 
-// ForkLeaf seals the active segment, records a fork header in a new level, and sets the leaf to the current leaf. ForkLeaf records the contracts effective at the current leaf when contracts is empty and the canonical replacement set when contracts is non-empty. ForkLeaf returns an error for a closed DB, a pending seal failure, a missing leaf, a replacement contract whose changed hash lacks a greater version, or a snapshot kind unavailable in the current contracts. A sealing failure after the fork cell commits applies the fork and returns the error.
+// ForkLeaf seals the active segment, records a fork header in a new level, and sets the leaf to the current leaf. ForkLeaf records the contracts effective at the current leaf when contracts is empty and the canonical replacement set when contracts is non-empty. ForkLeaf returns an error for a closed DB, a pending seal failure, a missing leaf, a replacement contract whose changed hash lacks a greater version, or a snapshot kind unavailable in the current contracts. A durable write failure after the fork manifest edit still applies the fork in this DB and returns the error. A sealing failure after the fork cell commits applies the fork and returns the error.
 func (db *DB) ForkLeaf(contracts []Contract) error {
 	if err := requireOpenDB(db); err != nil {
 		return err
@@ -91,15 +91,44 @@ func executeFork(db *DB, targetCell *Cell, declaredContracts []Contract) error {
 	}
 	refs, appendErr := db.appendBatchInternal([]CellInput{{Kind: forkKind, Payload: payload}}, true)
 	if len(refs) == 0 {
+		if db.durable {
+			applyForkContractSelection(db, targetCell, selection, db.nextSeq)
+		}
 		return appendErr
 	}
 	forkCell := db.byID[string(refs[0])]
+	applyForkContractSelection(db, targetCell, selection, forkCell.Seq)
+	return appendErr
+}
+
+func applyForkContractSelection(db *DB, targetCell *Cell, selection forkContractSelection, forkSeq int64) {
 	db.leaf = targetCell.ID
 	db.contracts = selection.runtime
 	db.storedContracts = copyStoredContracts(selection.stored)
-	db.recordForkContractSet(forkCell.Seq, selection.stored)
+	db.recordForkContractSet(forkSeq, selection.stored)
 	rebuildKVView(db)
-	return appendErr
+}
+
+func applyLatestForkEditLeaf(db *DB, latestForkEdit *manifestEdit, latestForkEditSeq int64) {
+	if latestForkEdit == nil || len(latestForkEdit.Contracts) == 0 {
+		return
+	}
+	if db.nextSeq > latestForkEditSeq {
+		return
+	}
+	for _, cellID := range db.order {
+		cell := db.byID[cellID]
+		if cell == nil || cell.Kind != forkKind {
+			continue
+		}
+		var payload forkPayload
+		if err := json.Unmarshal(cell.Payload, &payload); err == nil && payload.LevelID == latestForkEdit.LevelID {
+			return
+		}
+	}
+	if _, exists := db.byID[latestForkEdit.FromRef]; exists {
+		db.leaf = latestForkEdit.FromRef
+	}
 }
 
 func resolveForkContractSelection(db *DB, targetCell *Cell, declaredContracts []Contract) (forkContractSelection, error) {
