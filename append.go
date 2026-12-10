@@ -3,7 +3,6 @@ package dsess
 import (
 	"bytes"
 	"encoding/json"
-	"errors"
 	"fmt"
 	"io"
 	"time"
@@ -17,7 +16,7 @@ type CellInput struct {
 	Consumes []Ref
 }
 
-// Append appends one cell of kind with payload as a child of the current leaf and returns its ref. The leaf advances to the new cell. Append returns an error for an unregistered kind, a verifier rejection, a closed DB, or a sealing failure after a durable commit. A sealing failure returns an empty ref although the cell stays committed.
+// Append appends one cell of kind with payload as a child of the current leaf and returns its ref. The leaf advances to the new cell. Append returns an error for a reserved kind, an unregistered kind, a verifier rejection, a closed DB, or a sealing failure after a durable commit. A sealing failure returns an empty ref although the cell stays committed.
 func (db *DB) Append(kind string, payload json.RawMessage) (Ref, error) {
 	refs, err := db.AppendBatch([]CellInput{{Kind: kind, Payload: payload}})
 	if err != nil {
@@ -26,8 +25,12 @@ func (db *DB) Append(kind string, payload json.RawMessage) (Ref, error) {
 	return refs[0], nil
 }
 
-// AppendBatch appends inputs as a consecutive chain under the current leaf and returns the new refs in input order. The leaf advances to the last appended cell. AppendBatch returns an error and indexes no cell for an empty batch, an unregistered kind, an unresolved or duplicate dep, an already consumed consumes ref, a verifier rejection, a closed DB, or a durable write failure. A sealing failure after a durable commit returns the refs with a non-nil error.
+// AppendBatch appends inputs as a consecutive chain under the current leaf and returns the new refs in input order. The leaf advances to the last appended cell. AppendBatch returns an error and indexes no cell for an empty batch, a reserved kind, an unregistered kind, an unresolved or duplicate dep, an already consumed consumes ref, a verifier rejection, a closed DB, or a durable write failure. A sealing failure after a durable commit returns the refs with a non-nil error.
 func (db *DB) AppendBatch(inputs []CellInput) ([]Ref, error) {
+	return db.appendBatchInternal(inputs, false)
+}
+
+func (db *DB) appendBatchInternal(inputs []CellInput, allowReservedKinds bool) ([]Ref, error) {
 	if err := requireOpenDB(db); err != nil {
 		return nil, err
 	}
@@ -35,7 +38,14 @@ func (db *DB) AppendBatch(inputs []CellInput) ([]Ref, error) {
 		return nil, db.sealErr
 	}
 	if len(inputs) == 0 {
-		return nil, errors.New("append batch must contain at least one cell")
+		return nil, fmt.Errorf("%w: append batch must contain at least one cell", ErrInvalidInput)
+	}
+	if !allowReservedKinds {
+		for _, input := range inputs {
+			if isReservedKind(input.Kind) {
+				return nil, fmt.Errorf("%w: kind %q is reserved", ErrInvalidInput, input.Kind)
+			}
+		}
 	}
 	candidateCells, err := buildCandidateCells(db, inputs)
 	if err != nil {
@@ -49,6 +59,22 @@ func (db *DB) AppendBatch(inputs []CellInput) ([]Ref, error) {
 	}
 	refs, _, err := commitAndIndexCells(db, candidateCells)
 	return refs, err
+}
+
+func (db *DB) appendOneInternal(kind string, payload json.RawMessage) (Ref, error) {
+	refs, err := db.appendBatchInternal([]CellInput{{Kind: kind, Payload: payload}}, true)
+	if err != nil {
+		return "", err
+	}
+	return refs[0], nil
+}
+
+func isReservedKind(kind string) bool {
+	switch kind {
+	case genesisKind, kvSetKind, kvDeleteKind, positionKind, consumeKind, forkKind:
+		return true
+	}
+	return false
 }
 
 func buildCandidateCells(db *DB, inputs []CellInput) ([]*Cell, error) {
@@ -84,12 +110,12 @@ func buildCandidateCells(db *DB, inputs []CellInput) ([]*Cell, error) {
 
 func runKindVerifiers(db *DB, candidateCells []*Cell) error {
 	for _, candidateCell := range candidateCells {
-		verifyFunc := db.kinds[candidateCell.Kind]
-		if verifyFunc == nil {
+		runtimeContract := db.contracts[candidateCell.Kind]
+		if runtimeContract.verify == nil {
 			continue
 		}
-		if err := verifyFunc(cloneCell(candidateCell)); err != nil {
-			return fmt.Errorf("verify kind %q: %w", candidateCell.Kind, err)
+		if err := runtimeContract.verify(cloneCell(candidateCell)); err != nil {
+			return fmt.Errorf("%w: verify kind %q: %w", ErrVerifierRejected, candidateCell.Kind, err)
 		}
 	}
 	return nil
@@ -136,17 +162,17 @@ func commitCandidateCells(db *DB, candidateCells []*Cell) (int64, error) {
 	}
 	startOffset, err := db.activeFile.Seek(0, io.SeekCurrent)
 	if err != nil {
-		return 0, fmt.Errorf("seek active segment: %w", err)
+		return 0, fmt.Errorf("%w: seek active segment: %w", ErrStoreIO, err)
 	}
 	// fsync order: batch lines and marker reach disk before indexing or acknowledgement
 	db.dirtyActive = true
 	if _, err := db.activeFile.Write(batchBuffer.Bytes()); err != nil {
 		rollbackActiveSegment(db, startOffset)
-		return 0, fmt.Errorf("write active segment: %w", err)
+		return 0, fmt.Errorf("%w: write active segment: %w", ErrStoreIO, err)
 	}
 	if err := db.activeFile.Sync(); err != nil {
 		rollbackActiveSegment(db, startOffset)
-		return 0, fmt.Errorf("sync active segment: %w", err)
+		return 0, fmt.Errorf("%w: sync active segment: %w", ErrStoreIO, err)
 	}
 	db.dirtyActive = false
 	return writtenBytes, nil
@@ -193,32 +219,36 @@ func validateCandidateBatch(db *DB, candidateCells []*Cell) error {
 	stagedDeps := make(map[string]bool)
 	stagedIDs := make(map[string]bool, len(candidateCells))
 	for _, candidateCell := range candidateCells {
-		if _, registered := db.kinds[candidateCell.Kind]; !registered {
-			return fmt.Errorf("kind %q is not registered", candidateCell.Kind)
+		runtimeContract, registered := db.contracts[candidateCell.Kind]
+		if !registered {
+			return fmt.Errorf("%w: kind %q is not registered", ErrKindNotRegistered, candidateCell.Kind)
 		}
 		if !json.Valid(candidateCell.Payload) {
-			return fmt.Errorf("kind %q payload is not valid JSON", candidateCell.Kind)
+			return fmt.Errorf("%w: kind %q payload is not valid JSON", ErrInvalidInput, candidateCell.Kind)
 		}
 		if bytes.ContainsAny(candidateCell.Payload, "\r\n") {
-			return fmt.Errorf("kind %q payload contains a line break", candidateCell.Kind)
+			return fmt.Errorf("%w: kind %q payload contains a line break", ErrInvalidInput, candidateCell.Kind)
+		}
+		if err := validatePayloadAgainstContract(runtimeContract, candidateCell.Payload); err != nil {
+			return err
 		}
 		for _, depRef := range candidateCell.Deps {
 			depID := string(depRef)
 			if stagedDeps[depID] {
-				return fmt.Errorf("dep %q is duplicated in the batch", depID)
+				return fmt.Errorf("%w: dep %q is duplicated in the batch", ErrInvalidInput, depID)
 			}
 			stagedDeps[depID] = true
 			if !lookupCellInCandidateBatch(db, depID, stagedIDs) {
-				return fmt.Errorf("dep %q does not resolve to an existing cell", depID)
+				return fmt.Errorf("%w: dep %q does not resolve to an existing cell", ErrInvalidInput, depID)
 			}
 		}
 		for _, consumedRef := range candidateCell.Consumes {
 			consumedID := string(consumedRef)
 			if !lookupCellInCandidateBatch(db, consumedID, stagedIDs) {
-				return fmt.Errorf("consumes ref %q does not resolve to an existing cell", consumedID)
+				return fmt.Errorf("%w: consumes ref %q does not resolve to an existing cell", ErrInvalidInput, consumedID)
 			}
 			if db.consumed[consumedID] || stagedConsumes[consumedID] {
-				return fmt.Errorf("ref %q is already consumed", consumedID)
+				return fmt.Errorf("%w: ref %q is already consumed", ErrAlreadyConsumed, consumedID)
 			}
 			stagedConsumes[consumedID] = true
 		}

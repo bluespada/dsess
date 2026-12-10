@@ -37,15 +37,15 @@ func TestDurableRewindThenAppendSurvivesReopen_FR020_FR021_FR026(t *testing.T) {
 	}
 	reopenedDB := openDurableDBForTest(t, storeDir, nil)
 	defer reopenedDB.Close()
-	alphaValue, alphaOK, err := reopenedDB.Get("alpha")
+	alphaValue, alphaOK, err := reopenedDB.Get("alpha", GetOptions{})
 	if err != nil || !alphaOK || string(alphaValue) != `"one"` {
 		t.Fatalf("Get alpha after reopen = %s, %v, %v", alphaValue, alphaOK, err)
 	}
-	gammaValue, gammaOK, err := reopenedDB.Get("gamma")
+	gammaValue, gammaOK, err := reopenedDB.Get("gamma", GetOptions{})
 	if err != nil || !gammaOK || string(gammaValue) != `"three"` {
 		t.Fatalf("Get gamma after reopen = %s, %v, %v", gammaValue, gammaOK, err)
 	}
-	if _, betaOK, err := reopenedDB.Get("beta"); err != nil || betaOK {
+	if _, betaOK, err := reopenedDB.Get("beta", GetOptions{}); err != nil || betaOK {
 		t.Fatalf("Get beta on new branch = %v, %v, want absent", betaOK, err)
 	}
 }
@@ -82,7 +82,7 @@ func TestLoadRejectsEditedActivePayload_FR010(t *testing.T) {
 	if err := db.Close(); err != nil {
 		t.Fatalf("Close: %v", err)
 	}
-	activePath := buildActiveSegmentPathForTest(storeDir, 0)
+	activePath := findSingleActiveSegmentPathForTest(t, storeDir)
 	activeBytes, err := os.ReadFile(activePath)
 	if err != nil {
 		t.Fatalf("read active segment: %v", err)
@@ -107,7 +107,7 @@ func TestLoadRejectsEditedActiveTimestamp_FR010(t *testing.T) {
 	if err := db.Close(); err != nil {
 		t.Fatalf("Close: %v", err)
 	}
-	activePath := buildActiveSegmentPathForTest(storeDir, 0)
+	activePath := findSingleActiveSegmentPathForTest(t, storeDir)
 	activeBytes, err := os.ReadFile(activePath)
 	if err != nil {
 		t.Fatalf("read active segment: %v", err)
@@ -127,13 +127,16 @@ func TestLoadRejectsEditedActiveTimestamp_FR010(t *testing.T) {
 }
 
 func TestAppendRejectsDuplicateDeps_FR013(t *testing.T) {
-	db, err := OpenMemory(nil)
+	db, err := OpenMemory(&Options{Contracts: []Contract{{Name: "note", Version: 1, Prototype: struct {
+		Key   string `json:"key"`
+		Value int    `json:"value"`
+	}{}}}})
 	if err != nil {
 		t.Fatalf("OpenMemory: %v", err)
 	}
 	defer db.Close()
 	targetRef := appendKVSetCell(t, db, `{"key":"target","value":1}`)
-	duplicateInput := CellInput{Kind: kvSetKind, Payload: json.RawMessage(`{"key":"x","value":2}`), Deps: []Ref{targetRef, targetRef}}
+	duplicateInput := CellInput{Kind: "note", Payload: json.RawMessage(`{"key":"x","value":2}`), Deps: []Ref{targetRef, targetRef}}
 	if _, err := db.AppendBatch([]CellInput{duplicateInput}); err == nil {
 		t.Fatal("append with duplicate deps succeeded, want error")
 	}

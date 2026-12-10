@@ -38,7 +38,7 @@ func TestShouldSealRetryAfterRotationFailure_FR006_FR028(t *testing.T) {
 	if err != nil {
 		t.Fatalf("read MANIFEST: %v", err)
 	}
-	segmentName := formatSegmentFileName(0)
+	segmentName := firstSegmentFileForTest(t, storeDir)
 	if strings.Count(string(manifestBytes), segmentName) != 1 {
 		t.Fatalf("MANIFEST mentions segment %s %d times, want 1", segmentName, strings.Count(string(manifestBytes), segmentName))
 	}
@@ -47,11 +47,11 @@ func TestShouldSealRetryAfterRotationFailure_FR006_FR028(t *testing.T) {
 	}
 	reopenedDB := openDurableDBForTest(t, storeDir, nil)
 	defer reopenedDB.Close()
-	aValue, aOK, aErr := reopenedDB.Get("a")
+	aValue, aOK, aErr := reopenedDB.Get("a", GetOptions{})
 	if aErr != nil || !aOK || string(aValue) != `"one"` {
 		t.Fatalf("Get a after reopen = %s, %v, %v", aValue, aOK, aErr)
 	}
-	bValue, bOK, bErr := reopenedDB.Get("b")
+	bValue, bOK, bErr := reopenedDB.Get("b", GetOptions{})
 	if bErr != nil || !bOK || string(bValue) != `"two"` {
 		t.Fatalf("Get b after reopen = %s, %v, %v", bValue, bOK, bErr)
 	}
@@ -68,7 +68,7 @@ func TestShouldNotMoveLeafWhenPositionCommitFails_FR020(t *testing.T) {
 	if err != nil {
 		t.Fatalf("Set second: %v", err)
 	}
-	readOnlyFile, err := os.Open(buildActiveSegmentPathForTest(storeDir, 0))
+	readOnlyFile, err := os.Open(findSingleActiveSegmentPathForTest(t, storeDir))
 	if err != nil {
 		t.Fatalf("open active segment read-only: %v", err)
 	}
@@ -83,7 +83,7 @@ func TestShouldNotMoveLeafWhenPositionCommitFails_FR020(t *testing.T) {
 	if db.leaf != string(tipRef) {
 		t.Fatalf("leaf after failed rewind = %q, want tip %q", db.leaf, tipRef)
 	}
-	value, ok, getErr := db.Get("k")
+	value, ok, getErr := db.Get("k", GetOptions{})
 	if getErr != nil || !ok || string(value) != `"two"` {
 		t.Fatalf("Get after failed rewind = %s, %v, %v", value, ok, getErr)
 	}
@@ -93,18 +93,18 @@ func TestShouldNotMoveLeafWhenPositionCommitFails_FR020(t *testing.T) {
 }
 
 func TestShouldIgnoreVerifierMutationOfCandidate_FR010(t *testing.T) {
-	db, err := OpenMemory(nil)
+	db, err := OpenMemory(&Options{Contracts: []Contract{
+		{Name: "mutating", Version: 1, Prototype: struct {
+			X int `json:"x"`
+		}{}, Verify: func(cell *Cell) error {
+			cell.Payload[0] = 'X'
+			return nil
+		}},
+	}})
 	if err != nil {
 		t.Fatalf("OpenMemory: %v", err)
 	}
 	defer db.Close()
-	err = db.RegisterKind("mutating", func(cell *Cell) error {
-		cell.Payload[0] = 'X'
-		return nil
-	})
-	if err != nil {
-		t.Fatalf("RegisterKind: %v", err)
-	}
 	ref, err := db.Append("mutating", json.RawMessage(`{"x":1}`))
 	if err != nil {
 		t.Fatalf("Append: %v", err)

@@ -71,9 +71,9 @@ func TestOpenRecordsDirectoryAndDurableFlag_FR002(t *testing.T) {
 	if store.dir != storeDir {
 		t.Fatalf("Open dir = %q, want %q", store.dir, storeDir)
 	}
-	ref, err := store.Append(kvSetKind, json.RawMessage(`{"key":"alpha","value":1}`))
+	ref, err := store.Set("alpha", json.RawMessage(`1`))
 	if err != nil {
-		t.Fatalf("Append on Open store: %v", err)
+		t.Fatalf("Set on Open store: %v", err)
 	}
 	if store.byID[string(ref)] == nil {
 		t.Fatalf("appended cell %q missing from byID", string(ref))
@@ -174,30 +174,22 @@ func TestOpenRejectsNegativeSealLimits_FR005(t *testing.T) {
 	}
 }
 
-func TestRegisterKindAndAppendCustomKind_FR011(t *testing.T) {
-	store, err := OpenMemory(nil)
-	if err != nil {
-		t.Fatalf("OpenMemory: %v", err)
-	}
-	defer store.Close()
-	if err := store.RegisterKind("", nil); err == nil {
-		t.Fatalf("RegisterKind empty name error = nil, want error")
-	}
-	if err := store.RegisterKind(kvSetKind, nil); err == nil {
-		t.Fatalf("RegisterKind builtin duplicate error = nil, want error")
-	}
+func TestOpenOptionsContractAndAppendCustomKind_FR011(t *testing.T) {
 	verifyEchoPayload := func(candidateCell *Cell) error {
 		if string(candidateCell.Payload) == `{"reject":true}` {
 			return errors.New("rejected payload")
 		}
 		return nil
 	}
-	if err := store.RegisterKind("custom.echo", verifyEchoPayload); err != nil {
-		t.Fatalf("RegisterKind custom kind: %v", err)
+	store, err := OpenMemory(&Options{Contracts: []Contract{
+		{Name: "custom.echo", Version: 1, Prototype: struct {
+			Hello string `json:"hello"`
+		}{}, Verify: verifyEchoPayload},
+	}})
+	if err != nil {
+		t.Fatalf("OpenMemory: %v", err)
 	}
-	if err := store.RegisterKind("custom.echo", nil); err == nil {
-		t.Fatalf("RegisterKind duplicate error = nil, want error")
-	}
+	defer store.Close()
 	genesisID := store.leaf
 	ref, err := store.Append("custom.echo", json.RawMessage(`{"hello":"world"}`))
 	if err != nil {
@@ -231,17 +223,18 @@ func TestRegisterKindAndAppendCustomKind_FR011(t *testing.T) {
 }
 
 func TestVerifierRejectionLeavesLeafUnchanged_FR012(t *testing.T) {
-	store, err := OpenMemory(nil)
+	rejectEveryCandidate := func(candidateCell *Cell) error {
+		return errors.New("candidate rejected")
+	}
+	store, err := OpenMemory(&Options{Contracts: []Contract{
+		{Name: "custom.reject", Version: 1, Prototype: struct {
+			Key string `json:"key"`
+		}{}, Verify: rejectEveryCandidate},
+	}})
 	if err != nil {
 		t.Fatalf("OpenMemory: %v", err)
 	}
 	defer store.Close()
-	rejectEveryCandidate := func(candidateCell *Cell) error {
-		return errors.New("candidate rejected")
-	}
-	if err := store.RegisterKind("custom.reject", rejectEveryCandidate); err != nil {
-		t.Fatalf("RegisterKind: %v", err)
-	}
 	leafBefore := store.leaf
 	nextSeqBefore := store.nextSeq
 	ref, err := store.Append("custom.reject", json.RawMessage(`{"key":"alpha"}`))
@@ -282,15 +275,18 @@ func TestAppendRejectsUnregisteredKind_FR011(t *testing.T) {
 }
 
 func TestAppendBatchChainsCells_FR009(t *testing.T) {
-	store, err := OpenMemory(nil)
+	store, err := OpenMemory(&Options{Contracts: []Contract{{Name: "note", Version: 1, Prototype: struct {
+		Key   string `json:"key"`
+		Value int    `json:"value"`
+	}{}}}})
 	if err != nil {
 		t.Fatalf("OpenMemory: %v", err)
 	}
 	defer store.Close()
 	genesisID := store.leaf
 	refs, err := store.AppendBatch([]CellInput{
-		{Kind: kvSetKind, Payload: json.RawMessage(`{"key":"first","value":1}`)},
-		{Kind: kvSetKind, Payload: json.RawMessage(`{"key":"second","value":2}`)},
+		{Kind: "note", Payload: json.RawMessage(`{"key":"first","value":1}`)},
+		{Kind: "note", Payload: json.RawMessage(`{"key":"second","value":2}`)},
 	})
 	if err != nil {
 		t.Fatalf("AppendBatch: %v", err)
@@ -312,23 +308,24 @@ func TestAppendBatchChainsCells_FR009(t *testing.T) {
 }
 
 func TestAppendBatchRejectsWholeBatchOnVerifierError_FR015(t *testing.T) {
-	store, err := OpenMemory(nil)
-	if err != nil {
-		t.Fatalf("OpenMemory: %v", err)
-	}
-	defer store.Close()
 	rejectMarkedPayload := func(candidateCell *Cell) error {
 		if string(candidateCell.Payload) == `{"reject":true}` {
 			return errors.New("rejected payload")
 		}
 		return nil
 	}
-	if err := store.RegisterKind("custom.guarded", rejectMarkedPayload); err != nil {
-		t.Fatalf("RegisterKind: %v", err)
+	store, err := OpenMemory(&Options{Contracts: []Contract{
+		{Name: "custom.guarded", Version: 1, Prototype: struct {
+			Reject bool `json:"reject"`
+		}{}, Verify: rejectMarkedPayload},
+	}})
+	if err != nil {
+		t.Fatalf("OpenMemory: %v", err)
 	}
+	defer store.Close()
 	leafBefore := store.leaf
 	refs, err := store.AppendBatch([]CellInput{
-		{Kind: kvSetKind, Payload: json.RawMessage(`{"key":"first","value":1}`)},
+		{Kind: "custom.guarded", Payload: json.RawMessage(`{"reject":false}`)},
 		{Kind: "custom.guarded", Payload: json.RawMessage(`{"reject":true}`)},
 	})
 	if err == nil {
@@ -343,14 +340,17 @@ func TestAppendBatchRejectsWholeBatchOnVerifierError_FR015(t *testing.T) {
 }
 
 func TestAppendRejectsUnresolvedDep_FR013(t *testing.T) {
-	store, err := OpenMemory(nil)
+	store, err := OpenMemory(&Options{Contracts: []Contract{{Name: "note", Version: 1, Prototype: struct {
+		Key   string `json:"key"`
+		Value int    `json:"value"`
+	}{}}}})
 	if err != nil {
 		t.Fatalf("OpenMemory: %v", err)
 	}
 	defer store.Close()
 	leafBefore := store.leaf
 	refs, err := store.AppendBatch([]CellInput{{
-		Kind:    kvSetKind,
+		Kind:    "note",
 		Payload: json.RawMessage(`{"key":"alpha","value":1}`),
 		Deps:    []Ref{Ref("ffffffffffffffffffffffffffffffff")},
 	}})
@@ -366,17 +366,20 @@ func TestAppendRejectsUnresolvedDep_FR013(t *testing.T) {
 }
 
 func TestAppendRejectsSecondConsume_FR014(t *testing.T) {
-	store, err := OpenMemory(nil)
+	store, err := OpenMemory(&Options{Contracts: []Contract{{Name: "result", Version: 1, Prototype: struct {
+		Key   string `json:"key"`
+		Value int    `json:"value"`
+	}{}}}})
 	if err != nil {
 		t.Fatalf("OpenMemory: %v", err)
 	}
 	defer store.Close()
-	targetRef, err := store.Append(kvSetKind, json.RawMessage(`{"key":"target","value":1}`))
+	targetRef, err := store.Set("target", json.RawMessage(`1`))
 	if err != nil {
-		t.Fatalf("Append target: %v", err)
+		t.Fatalf("Set target: %v", err)
 	}
 	consumerRefs, err := store.AppendBatch([]CellInput{{
-		Kind:     kvSetKind,
+		Kind:     "result",
 		Payload:  json.RawMessage(`{"key":"consumer","value":2}`),
 		Deps:     []Ref{targetRef},
 		Consumes: []Ref{targetRef},
@@ -392,7 +395,7 @@ func TestAppendRejectsSecondConsume_FR014(t *testing.T) {
 		t.Fatalf("leaf = %q, want consumer %q", leafBefore, string(consumerRefs[0]))
 	}
 	secondRefs, err := store.AppendBatch([]CellInput{{
-		Kind:     kvSetKind,
+		Kind:     "result",
 		Payload:  json.RawMessage(`{"key":"second-consumer","value":3}`),
 		Consumes: []Ref{targetRef},
 	}})
@@ -414,9 +417,9 @@ func TestOpenMemoryCreatesNoFilesAndCloseRejectsOps_FR002(t *testing.T) {
 	if err != nil {
 		t.Fatalf("OpenMemory: %v", err)
 	}
-	ref, err := store.Append(kvSetKind, json.RawMessage(`{"key":"alpha","value":1}`))
+	ref, err := store.Set("alpha", json.RawMessage(`1`))
 	if err != nil {
-		t.Fatalf("Append: %v", err)
+		t.Fatalf("Set: %v", err)
 	}
 	appendedCell := store.byID[string(ref)]
 	if appendedCell == nil {
@@ -438,14 +441,11 @@ func TestOpenMemoryCreatesNoFilesAndCloseRejectsOps_FR002(t *testing.T) {
 	if err := store.Close(); err != nil {
 		t.Fatalf("second Close: %v", err)
 	}
-	if _, err := store.Append(kvSetKind, json.RawMessage(`{"key":"beta","value":2}`)); err == nil {
-		t.Fatalf("Append after Close error = nil, want error")
+	if _, err := store.Set("beta", json.RawMessage(`2`)); err == nil {
+		t.Fatalf("Set after Close error = nil, want error")
 	}
-	if _, err := store.AppendBatch([]CellInput{{Kind: kvSetKind, Payload: json.RawMessage(`{"key":"beta","value":2}`)}}); err == nil {
+	if _, err := store.AppendBatch([]CellInput{{Kind: "note", Payload: json.RawMessage(`{"key":"beta","value":2}`)}}); err == nil {
 		t.Fatalf("AppendBatch after Close error = nil, want error")
-	}
-	if err := store.RegisterKind("post.close", nil); err == nil {
-		t.Fatalf("RegisterKind after Close error = nil, want error")
 	}
 	entries, err = os.ReadDir(workingDir)
 	if err != nil {

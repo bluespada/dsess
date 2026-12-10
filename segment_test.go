@@ -20,7 +20,7 @@ func countSegmentFilesForTest(t *testing.T, storeDir string) int {
 		if entry.IsDir() {
 			continue
 		}
-		if strings.HasPrefix(entry.Name(), "seg-") {
+		if strings.HasSuffix(entry.Name(), ".jsonl") {
 			count++
 		}
 	}
@@ -34,7 +34,7 @@ func firstSegmentFileForTest(t *testing.T, storeDir string) string {
 		t.Fatalf("read segments directory: %v", err)
 	}
 	for _, entry := range entries {
-		if strings.HasPrefix(entry.Name(), "seg-") {
+		if strings.HasSuffix(entry.Name(), ".jsonl") {
 			return entry.Name()
 		}
 	}
@@ -45,8 +45,8 @@ func firstSegmentFileForTest(t *testing.T, storeDir string) string {
 func TestSealActiveSegmentWritesTrailerAndManifest_FR006_FR028(t *testing.T) {
 	storeDir := t.TempDir()
 	db := openDurableDBForTest(t, storeDir, nil)
-	appendKVSetCell(t, db, `{"k":"a","v":1}`)
-	appendKVSetCell(t, db, `{"k":"b","v":2}`)
+	appendKVSetCell(t, db, `{"key":"a","value":1}`)
+	appendKVSetCell(t, db, `{"key":"b","value":2}`)
 	if err := db.SealActiveSegment(); err != nil {
 		t.Fatalf("SealActiveSegment: %v", err)
 	}
@@ -90,7 +90,7 @@ func TestSealActiveSegmentWritesTrailerAndManifest_FR006_FR028(t *testing.T) {
 func TestOpenRejectsTrailerCellCountMismatch_FR028(t *testing.T) {
 	storeDir := t.TempDir()
 	db := openDurableDBForTest(t, storeDir, nil)
-	appendKVSetCell(t, db, `{"k":"a","v":1}`)
+	appendKVSetCell(t, db, `{"key":"a","value":1}`)
 	if err := db.SealActiveSegment(); err != nil {
 		t.Fatalf("SealActiveSegment: %v", err)
 	}
@@ -118,7 +118,7 @@ func TestOpenRejectsTrailerCellCountMismatch_FR028(t *testing.T) {
 func TestOpenRejectsTrailingLineAfterSealTrailer_FR028(t *testing.T) {
 	storeDir := t.TempDir()
 	db := openDurableDBForTest(t, storeDir, nil)
-	appendKVSetCell(t, db, `{"k":"a","v":1}`)
+	appendKVSetCell(t, db, `{"key":"a","value":1}`)
 	if err := db.SealActiveSegment(); err != nil {
 		t.Fatalf("SealActiveSegment: %v", err)
 	}
@@ -154,7 +154,7 @@ func TestOpenSkipsDuplicateSealEdit_FR028(t *testing.T) {
 	appendRawBytesForTest(t, manifestPath, append(sealLine, '\n'))
 	reopenedDB := openDurableDBForTest(t, storeDir, nil)
 	defer reopenedDB.Close()
-	value, ok, err := reopenedDB.Get("a")
+	value, ok, err := reopenedDB.Get("a", GetOptions{})
 	if err != nil || !ok || string(value) != `"one"` {
 		t.Fatalf("Get a after duplicate seal edit = %s, %v, %v", value, ok, err)
 	}
@@ -163,11 +163,11 @@ func TestOpenSkipsDuplicateSealEdit_FR028(t *testing.T) {
 func TestSealThenAppendSurvivesReopen_FR006(t *testing.T) {
 	storeDir := t.TempDir()
 	db := openDurableDBForTest(t, storeDir, nil)
-	appendKVSetCell(t, db, `{"k":"before","v":1}`)
+	appendKVSetCell(t, db, `{"key":"before","value":1}`)
 	if err := db.SealActiveSegment(); err != nil {
 		t.Fatalf("SealActiveSegment: %v", err)
 	}
-	afterRef := appendKVSetCell(t, db, `{"k":"after","v":2}`)
+	afterRef := appendKVSetCell(t, db, `{"key":"after","value":2}`)
 	if err := db.Close(); err != nil {
 		t.Fatalf("Close: %v", err)
 	}
@@ -177,7 +177,7 @@ func TestSealThenAppendSurvivesReopen_FR006(t *testing.T) {
 	if !exists {
 		t.Fatalf("post-seal cell %s missing after reopen", afterRef)
 	}
-	if string(cell.Payload) != `{"k":"after","v":2}` {
+	if string(cell.Payload) != `{"key":"after","value":2}` {
 		t.Fatalf("post-seal payload = %s", cell.Payload)
 	}
 }
@@ -212,7 +212,7 @@ func TestShouldRetrySealAfterRotationFailure_FR006_FR028(t *testing.T) {
 	if err != nil {
 		t.Fatalf("read MANIFEST: %v", err)
 	}
-	segmentName := formatSegmentFileName(0)
+	segmentName := firstSegmentFileForTest(t, storeDir)
 	if strings.Count(string(manifestBytes), segmentName) != 1 {
 		t.Fatalf("MANIFEST mentions segment %s %d times, want exactly 1", segmentName, strings.Count(string(manifestBytes), segmentName))
 	}
@@ -221,11 +221,11 @@ func TestShouldRetrySealAfterRotationFailure_FR006_FR028(t *testing.T) {
 	}
 	reopenedDB := openDurableDBForTest(t, storeDir, nil)
 	defer reopenedDB.Close()
-	alphaValue, alphaOK, alphaErr := reopenedDB.Get("alpha")
+	alphaValue, alphaOK, alphaErr := reopenedDB.Get("alpha", GetOptions{})
 	if alphaErr != nil || !alphaOK || string(alphaValue) != `"one"` {
 		t.Fatalf("Get alpha after reopen = %s, %v, %v", alphaValue, alphaOK, alphaErr)
 	}
-	betaValue, betaOK, betaErr := reopenedDB.Get("beta")
+	betaValue, betaOK, betaErr := reopenedDB.Get("beta", GetOptions{})
 	if betaErr != nil || !betaOK || string(betaValue) != `"two"` {
 		t.Fatalf("Get beta after reopen = %s, %v, %v", betaValue, betaOK, betaErr)
 	}
@@ -234,7 +234,7 @@ func TestShouldRetrySealAfterRotationFailure_FR006_FR028(t *testing.T) {
 func TestShouldRejectSealedTrailerCellCountMismatch_FR028(t *testing.T) {
 	storeDir := t.TempDir()
 	db := openDurableDBForTest(t, storeDir, nil)
-	appendKVSetCell(t, db, `{"k":"a","v":1}`)
+	appendKVSetCell(t, db, `{"key":"a","value":1}`)
 	if err := db.SealActiveSegment(); err != nil {
 		t.Fatalf("SealActiveSegment: %v", err)
 	}
@@ -262,7 +262,7 @@ func TestShouldRejectSealedTrailerCellCountMismatch_FR028(t *testing.T) {
 func TestShouldRejectTrailingLineAfterSealTrailer_FR028(t *testing.T) {
 	storeDir := t.TempDir()
 	db := openDurableDBForTest(t, storeDir, nil)
-	appendKVSetCell(t, db, `{"k":"a","v":1}`)
+	appendKVSetCell(t, db, `{"key":"a","value":1}`)
 	if err := db.SealActiveSegment(); err != nil {
 		t.Fatalf("SealActiveSegment: %v", err)
 	}
@@ -298,7 +298,7 @@ func TestShouldSkipDuplicateManifestSealEdit_FR006(t *testing.T) {
 	appendRawBytesForTest(t, manifestPath, append(sealLine, '\n'))
 	reopenedDB := openDurableDBForTest(t, storeDir, nil)
 	defer reopenedDB.Close()
-	value, ok, err := reopenedDB.Get("alpha")
+	value, ok, err := reopenedDB.Get("alpha", GetOptions{})
 	if err != nil || !ok || string(value) != `"one"` {
 		t.Fatalf("Get alpha after duplicate edit reopen = %s, %v, %v", value, ok, err)
 	}
@@ -307,7 +307,7 @@ func TestShouldSkipDuplicateManifestSealEdit_FR006(t *testing.T) {
 func TestOpenDetectsTamperedSealedLine_FR028(t *testing.T) {
 	storeDir := t.TempDir()
 	db := openDurableDBForTest(t, storeDir, nil)
-	appendKVSetCell(t, db, `{"k":"a","v":1}`)
+	appendKVSetCell(t, db, `{"key":"a","value":1}`)
 	if err := db.SealActiveSegment(); err != nil {
 		t.Fatalf("SealActiveSegment: %v", err)
 	}
@@ -320,11 +320,11 @@ func TestOpenDetectsTamperedSealedLine_FR028(t *testing.T) {
 	if err != nil {
 		t.Fatalf("read segment: %v", err)
 	}
-	flipAt := bytes.Index(segmentBytes, []byte(`"v":1`))
+	flipAt := bytes.Index(segmentBytes, []byte(`"value":1`))
 	if flipAt < 0 {
 		t.Fatalf("payload marker not found in segment %s", segmentBytes)
 	}
-	segmentBytes[flipAt+4] = '9'
+	segmentBytes[flipAt+8] = '9'
 	if err := os.WriteFile(segmentPath, segmentBytes, 0o600); err != nil {
 		t.Fatalf("rewrite segment: %v", err)
 	}

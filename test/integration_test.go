@@ -24,6 +24,27 @@ func openDurableStoreForTest(t *testing.T, storeDir string, opts *dsess.Options)
 	return db
 }
 
+func findSingleActiveSegmentPathForTest(t *testing.T, storeDir string) string {
+	t.Helper()
+	entries, err := os.ReadDir(filepath.Join(storeDir, "active"))
+	if err != nil {
+		t.Fatalf("read active directory: %v", err)
+	}
+	var activePaths []string
+	for _, entry := range entries {
+		if entry.IsDir() {
+			continue
+		}
+		if strings.HasSuffix(entry.Name(), ".jsonl") {
+			activePaths = append(activePaths, filepath.Join(storeDir, "active", entry.Name()))
+		}
+	}
+	if len(activePaths) != 1 {
+		t.Fatalf("active segment paths = %v, want exactly 1", activePaths)
+	}
+	return activePaths[0]
+}
+
 func setValueForTest(t *testing.T, db *dsess.DB, key string, value string) dsess.Ref {
 	t.Helper()
 	ref, err := db.Set(key, json.RawMessage(value))
@@ -43,7 +64,7 @@ func TestIntegrationDurableReopen_FR001_FR026(t *testing.T) {
 	}
 	reopenedDB := openDurableStoreForTest(t, storeDir, nil)
 	defer reopenedDB.Close()
-	value, ok, err := reopenedDB.Get("beta")
+	value, ok, err := reopenedDB.Get("beta", dsess.GetOptions{})
 	if err != nil || !ok || string(value) != `"two"` {
 		t.Fatalf("Get beta after reopen = %s, %v, %v", value, ok, err)
 	}
@@ -56,7 +77,7 @@ func TestIntegrationTornTailRecovery_FR027(t *testing.T) {
 	if err := db.Close(); err != nil {
 		t.Fatalf("Close: %v", err)
 	}
-	activePath := filepath.Join(storeDir, "active", fmt.Sprintf("seg-%020d.jsonl", 0))
+	activePath := findSingleActiveSegmentPathForTest(t, storeDir)
 	activeFile, err := os.OpenFile(activePath, os.O_WRONLY|os.O_APPEND, 0o600)
 	if err != nil {
 		t.Fatalf("open active segment: %v", err)
@@ -70,7 +91,7 @@ func TestIntegrationTornTailRecovery_FR027(t *testing.T) {
 	activeFile.Close()
 	reopenedDB := openDurableStoreForTest(t, storeDir, nil)
 	defer reopenedDB.Close()
-	value, ok, err := reopenedDB.Get("alpha")
+	value, ok, err := reopenedDB.Get("alpha", dsess.GetOptions{})
 	if err != nil || !ok || string(value) != `"one"` {
 		t.Fatalf("Get alpha after torn tail = %s, %v, %v", value, ok, err)
 	}
@@ -88,7 +109,7 @@ func TestIntegrationTinySealAndTamper_FR003_FR028(t *testing.T) {
 	sealedCount := 0
 	var sealedPath string
 	for _, entry := range segmentEntries {
-		if strings.HasPrefix(entry.Name(), "seg-") && !strings.HasSuffix(entry.Name(), ".idx.jsonl") {
+		if strings.HasSuffix(entry.Name(), ".jsonl") {
 			sealedCount++
 			sealedPath = filepath.Join(storeDir, "segments", entry.Name())
 		}
@@ -129,7 +150,7 @@ func TestIntegrationBranchIsolation_FR020_FR021(t *testing.T) {
 		t.Fatalf("Rewind: %v", err)
 	}
 	setValueForTest(t, db, "k", `"branch"`)
-	value, ok, err := db.Get("k")
+	value, ok, err := db.Get("k", dsess.GetOptions{})
 	if err != nil || !ok || string(value) != `"branch"` {
 		t.Fatalf("Get on branch = %s, %v, %v", value, ok, err)
 	}
@@ -142,11 +163,10 @@ func TestIntegrationConsumeExactlyOnce_FR014(t *testing.T) {
 	}
 	defer db.Close()
 	targetRef := setValueForTest(t, db, "target", `"1"`)
-	consumeInput := dsess.CellInput{Kind: "kv.set", Payload: json.RawMessage(`{"key":"settler","value":2}`), Consumes: []dsess.Ref{targetRef}}
-	if _, err := db.AppendBatch([]dsess.CellInput{consumeInput}); err != nil {
+	if _, err := db.Consume(targetRef); err != nil {
 		t.Fatalf("first consume: %v", err)
 	}
-	if _, err := db.AppendBatch([]dsess.CellInput{consumeInput}); err == nil {
+	if _, err := db.Consume(targetRef); err == nil {
 		t.Fatal("second consume succeeded, want error")
 	}
 }
@@ -206,7 +226,7 @@ func TestIntegrationKillAndReopen_FR009(t *testing.T) {
 	command.Wait()
 	reopenedDB := openDurableStoreForTest(t, storeDir, nil)
 	defer reopenedDB.Close()
-	value, ok, err := reopenedDB.Get("killkey")
+	value, ok, err := reopenedDB.Get("killkey", dsess.GetOptions{})
 	if err != nil || !ok || string(value) != `"survived"` {
 		t.Fatalf("Get killkey after SIGKILL = %s, %v, %v", value, ok, err)
 	}

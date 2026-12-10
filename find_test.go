@@ -25,7 +25,7 @@ func TestFindTextRanksMatchingCellFirst_FR022(t *testing.T) {
 	if len(hits) == 0 {
 		t.Fatal("Find text returned no hits")
 	}
-	value, ok, err := db.Get("doc:2")
+	value, ok, err := db.Get("doc:2", GetOptions{})
 	if err != nil || !ok {
 		t.Fatalf("Get doc:2 = %s, %v, %v", value, ok, err)
 	}
@@ -82,19 +82,20 @@ func TestFindPrefixReturnsLatestPerKey_FR023(t *testing.T) {
 }
 
 func TestFindKindFilter_FR024(t *testing.T) {
-	db, err := OpenMemory(nil)
+	db, err := OpenMemory(&Options{Contracts: []Contract{
+		{Name: "note", Version: 1, Prototype: struct {
+			Text string `json:"text"`
+		}{}, Verify: func(cell *Cell) error {
+			if cell.Kind != "note" {
+				return errors.New("kind mismatch")
+			}
+			return nil
+		}},
+	}})
 	if err != nil {
 		t.Fatalf("OpenMemory: %v", err)
 	}
 	defer db.Close()
-	if err := db.RegisterKind("note", func(cell *Cell) error {
-		if cell.Kind != "note" {
-			return errors.New("kind mismatch")
-		}
-		return nil
-	}); err != nil {
-		t.Fatalf("RegisterKind: %v", err)
-	}
 	if _, err := db.Append("note", json.RawMessage(`{"text":"hello branch"}`)); err != nil {
 		t.Fatalf("Append note: %v", err)
 	}

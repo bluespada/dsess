@@ -20,14 +20,14 @@ func (db *DB) Rewind(ref Ref) error {
 	}
 	targetCell, exists := db.byID[string(ref)]
 	if !exists {
-		return fmt.Errorf("rewind target %q does not exist", string(ref))
+		return fmt.Errorf("%w: rewind target %q does not exist", ErrInvalidInput, string(ref))
 	}
 	if db.leaf == targetCell.ID {
 		return nil
 	}
 	payload, err := json.Marshal(positionPayload{Leaf: targetCell.ID})
 	if err != nil {
-		return fmt.Errorf("marshal position payload: %w", err)
+		return fmt.Errorf("%w: marshal position payload: %w", ErrMarshalFailed, err)
 	}
 	candidateCells, err := buildCandidateCells(db, []CellInput{{Kind: positionKind, Payload: payload}})
 	if err != nil {
@@ -58,6 +58,15 @@ func restoreLeafPosition(db *DB) {
 			if err := json.Unmarshal(cell.Payload, &payload); err == nil {
 				if _, exists := db.byID[payload.Leaf]; exists {
 					db.leaf = payload.Leaf
+					continue
+				}
+			}
+		}
+		if cell.Kind == forkKind {
+			var payload forkPayload
+			if err := json.Unmarshal(cell.Payload, &payload); err == nil {
+				if _, exists := db.byID[payload.FromRef]; exists {
+					db.leaf = payload.FromRef
 					continue
 				}
 			}

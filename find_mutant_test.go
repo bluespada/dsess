@@ -12,13 +12,13 @@ func TestShouldScoreDuplicateQueryTermsTwice_FR022(t *testing.T) {
 		t.Fatalf("OpenMemory: %v", err)
 	}
 	defer db.Close()
-	firstRef, err := db.Append(kvSetKind, json.RawMessage(`"alpha alpha beta"`))
+	firstRef, err := db.appendOneInternal(kvSetKind, json.RawMessage(`{"key":"a","value":"alpha alpha beta"}`))
 	if err != nil {
-		t.Fatalf("Append first: %v", err)
+		t.Fatalf("append first: %v", err)
 	}
-	secondRef, err := db.Append(kvSetKind, json.RawMessage(`"alpha gamma delta epsilon zeta eta theta"`))
+	secondRef, err := db.appendOneInternal(kvSetKind, json.RawMessage(`{"key":"b","value":"alpha gamma delta epsilon zeta eta theta"}`))
 	if err != nil {
-		t.Fatalf("Append second: %v", err)
+		t.Fatalf("append second: %v", err)
 	}
 	hits, err := db.Find(FindQuery{Text: "alpha alpha"})
 	if err != nil {
@@ -33,11 +33,11 @@ func TestShouldScoreDuplicateQueryTermsTwice_FR022(t *testing.T) {
 	if hits[1].Ref != secondRef {
 		t.Fatalf("second hit ref = %s, want %s", hits[1].Ref, secondRef)
 	}
-	if math.Abs(hits[0].Score-1.436834916205326) > 0.000001 {
-		t.Fatalf("first score = %v, want 1.436834916205326", hits[0].Score)
+	if math.Abs(hits[0].Score-1.727134215601912) > 0.000001 {
+		t.Fatalf("first score = %v, want 1.727134215601912", hits[0].Score)
 	}
-	if math.Abs(hits[1].Score-0.780383384408014) > 0.000001 {
-		t.Fatalf("second score = %v, want 0.780383384408014", hits[1].Score)
+	if math.Abs(hits[1].Score-1.4184947077596932) > 0.000001 {
+		t.Fatalf("second score = %v, want 1.4184947077596932", hits[1].Score)
 	}
 }
 

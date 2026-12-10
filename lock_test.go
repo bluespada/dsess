@@ -25,8 +25,25 @@ func TestOpenAfterCloseSucceeds_FR030(t *testing.T) {
 	defer reopenedDB.Close()
 }
 
-func buildActiveSegmentPathForTest(storeDir string, seqLo int64) string {
-	return filepath.Join(storeDir, "active", formatSegmentFileName(seqLo))
+func findSingleActiveSegmentPathForTest(t *testing.T, storeDir string) string {
+	t.Helper()
+	segmentNames, err := listActiveSegmentNames(filepath.Join(storeDir, "active"))
+	if err != nil {
+		t.Fatalf("list active segments: %v", err)
+	}
+	if len(segmentNames) != 1 {
+		t.Fatalf("active segment files = %v, want exactly 1", segmentNames)
+	}
+	return filepath.Join(storeDir, "active", segmentNames[0])
+}
+
+func buildFreshActiveSegmentPathForTest(t *testing.T, storeDir string) string {
+	t.Helper()
+	segmentName, err := newLevelSegmentName()
+	if err != nil {
+		t.Fatalf("newLevelSegmentName: %v", err)
+	}
+	return filepath.Join(storeDir, "active", segmentName)
 }
 
 func appendRawBytesForTest(t *testing.T, path string, rawBytes []byte) {

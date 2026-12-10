@@ -20,26 +20,30 @@ func openDurableDBForTest(t *testing.T, storeDir string, opts *Options) *DB {
 
 func appendKVSetCell(t *testing.T, db *DB, payload string) Ref {
 	t.Helper()
-	ref, err := db.Append(kvSetKind, json.RawMessage(payload))
+	ref, err := db.appendOneInternal(kvSetKind, json.RawMessage(payload))
 	if err != nil {
-		t.Fatalf("Append kv.set: %v", err)
+		t.Fatalf("append kv.set cell: %v", err)
 	}
 	return ref
 }
 
 func TestAppendBatchReopenDurableCells_FR001_FR026(t *testing.T) {
 	storeDir := t.TempDir()
-	db := openDurableDBForTest(t, storeDir, nil)
-	firstRef := appendKVSetCell(t, db, `{"k":"a","v":1}`)
+	batchContracts := []Contract{{Name: "note", Version: 1, Prototype: struct {
+		K string `json:"k"`
+		V int    `json:"v"`
+	}{}}}
+	db := openDurableDBForTest(t, storeDir, &Options{Contracts: batchContracts})
+	firstRef := appendKVSetCell(t, db, `{"key":"a","value":1}`)
 	batchRefs, err := db.AppendBatch([]CellInput{
-		{Kind: kvSetKind, Payload: json.RawMessage(`{"k":"b","v":2}`)},
-		{Kind: kvSetKind, Payload: json.RawMessage(`{"k":"c","v":3}`)},
+		{Kind: "note", Payload: json.RawMessage(`{"k":"b","v":2}`)},
+		{Kind: "note", Payload: json.RawMessage(`{"k":"c","v":3}`)},
 	})
 	if err != nil {
 		t.Fatalf("AppendBatch: %v", err)
 	}
 	wantPayloads := map[string]string{
-		string(firstRef):     `{"k":"a","v":1}`,
+		string(firstRef):     `{"key":"a","value":1}`,
 		string(batchRefs[0]): `{"k":"b","v":2}`,
 		string(batchRefs[1]): `{"k":"c","v":3}`,
 	}
@@ -47,7 +51,7 @@ func TestAppendBatchReopenDurableCells_FR001_FR026(t *testing.T) {
 	if err := db.Close(); err != nil {
 		t.Fatalf("Close: %v", err)
 	}
-	reopenedDB := openDurableDBForTest(t, storeDir, nil)
+	reopenedDB := openDurableDBForTest(t, storeDir, &Options{Contracts: batchContracts})
 	defer reopenedDB.Close()
 	if reopenedDB.leaf != leafBeforeClose {
 		t.Fatalf("leaf after reopen = %q, want %q", reopenedDB.leaf, leafBeforeClose)
@@ -70,9 +74,9 @@ func TestAutoSealAtTinyCellLimit_FR003(t *testing.T) {
 	storeDir := t.TempDir()
 	db := openDurableDBForTest(t, storeDir, &Options{SealCells: 3})
 	defer db.Close()
-	appendKVSetCell(t, db, `{"k":"a","v":1}`)
-	appendKVSetCell(t, db, `{"k":"b","v":2}`)
-	appendKVSetCell(t, db, `{"k":"c","v":3}`)
+	appendKVSetCell(t, db, `{"key":"a","value":1}`)
+	appendKVSetCell(t, db, `{"key":"b","value":2}`)
+	appendKVSetCell(t, db, `{"key":"c","value":3}`)
 	if countSegmentFilesForTest(t, storeDir) != 1 {
 		t.Fatal("sealed segment file count is not 1")
 	}
@@ -88,34 +92,39 @@ func TestAutoSealAtTinyCellLimit_FR003(t *testing.T) {
 func TestConsumeSettledAfterReopen_FR014(t *testing.T) {
 	storeDir := t.TempDir()
 	db := openDurableDBForTest(t, storeDir, nil)
-	targetRef := appendKVSetCell(t, db, `{"k":"a","v":1}`)
-	if _, err := db.AppendBatch([]CellInput{{Kind: kvSetKind, Payload: json.RawMessage(`{"k":"b","v":2}`), Consumes: []Ref{targetRef}}}); err != nil {
-		t.Fatalf("AppendBatch consuming target: %v", err)
+	targetRef, err := db.Set("target", json.RawMessage(`1`))
+	if err != nil {
+		t.Fatalf("Set target: %v", err)
+	}
+	if _, err := db.Consume(targetRef); err != nil {
+		t.Fatalf("Consume target: %v", err)
 	}
 	if err := db.Close(); err != nil {
 		t.Fatalf("Close: %v", err)
 	}
 	reopenedDB := openDurableDBForTest(t, storeDir, nil)
 	defer reopenedDB.Close()
-	if _, err := reopenedDB.AppendBatch([]CellInput{{Kind: kvSetKind, Payload: json.RawMessage(`{"k":"c","v":3}`), Consumes: []Ref{targetRef}}}); err == nil {
+	if _, err := reopenedDB.Consume(targetRef); err == nil {
 		t.Fatal("second consume after reopen succeeded, want error")
 	}
 }
 
 func TestAppendRejectsMultilineOrInvalidPayload_FR008(t *testing.T) {
-	db, err := OpenMemory(nil)
+	db, err := OpenMemory(&Options{Contracts: []Contract{{Name: "note", Version: 1, Prototype: struct {
+		K string `json:"k"`
+	}{}}}})
 	if err != nil {
 		t.Fatalf("OpenMemory: %v", err)
 	}
 	defer db.Close()
-	if _, err := db.Append(kvSetKind, json.RawMessage("{\"k\":\n\"a\"}")); err == nil {
+	if _, err := db.Append("note", json.RawMessage("{\"k\":\n\"a\"}")); err == nil {
 		t.Fatal("append with newline payload succeeded, want error")
 	}
-	if _, err := db.Append(kvSetKind, json.RawMessage("{not json")); err == nil {
+	if _, err := db.Append("note", json.RawMessage("{not json")); err == nil {
 		t.Fatal("append with invalid JSON payload succeeded, want error")
 	}
-	if _, err := db.Append(kvSetKind, nil); err != nil {
-		t.Fatalf("append with nil payload: %v", err)
+	if _, err := db.Append("note", nil); err == nil {
+		t.Fatal("append with nil payload succeeded, want error")
 	}
 }
 
@@ -123,8 +132,8 @@ func TestAppendAcknowledgesOnlyAfterDurableWrite_FR016(t *testing.T) {
 	storeDir := t.TempDir()
 	db := openDurableDBForTest(t, storeDir, nil)
 	defer db.Close()
-	ref := appendKVSetCell(t, db, `{"k":"durable","v":1}`)
-	activeBytes, err := os.ReadFile(buildActiveSegmentPathForTest(storeDir, 0))
+	ref := appendKVSetCell(t, db, `{"key":"durable","value":1}`)
+	activeBytes, err := os.ReadFile(findSingleActiveSegmentPathForTest(t, storeDir))
 	if err != nil {
 		t.Fatalf("read active segment: %v", err)
 	}
@@ -145,11 +154,11 @@ func TestOpenEmptyDirString_FR001(t *testing.T) {
 func TestLoadDiscardsTornTail_FR027(t *testing.T) {
 	storeDir := t.TempDir()
 	db := openDurableDBForTest(t, storeDir, nil)
-	ref := appendKVSetCell(t, db, `{"k":"a","v":1}`)
+	ref := appendKVSetCell(t, db, `{"key":"a","value":1}`)
 	if err := db.Close(); err != nil {
 		t.Fatalf("Close: %v", err)
 	}
-	activePath := buildActiveSegmentPathForTest(storeDir, 0)
+	activePath := findSingleActiveSegmentPathForTest(t, storeDir)
 	appendRawBytesForTest(t, activePath, []byte(`{"id":"torn`))
 	reopenedDB := openDurableDBForTest(t, storeDir, nil)
 	defer reopenedDB.Close()
@@ -164,8 +173,8 @@ func TestLoadDiscardsTornTail_FR027(t *testing.T) {
 func TestLoadDropsUnmarkedBatchTail_FR027(t *testing.T) {
 	storeDir := t.TempDir()
 	db := openDurableDBForTest(t, storeDir, nil)
-	leafRef := appendKVSetCell(t, db, `{"k":"a","v":1}`)
-	unmarkedCell := buildStagedCellForTest(t, leafRef, db.nextSeq, `{"k":"b","v":2}`)
+	leafRef := appendKVSetCell(t, db, `{"key":"a","value":1}`)
+	unmarkedCell := buildStagedCellForTest(t, leafRef, db.nextSeq, `{"key":"b","value":2}`)
 	unmarkedLine, err := marshalCellLineBytes(unmarkedCell)
 	if err != nil {
 		t.Fatalf("marshal unmarked cell: %v", err)
@@ -173,7 +182,7 @@ func TestLoadDropsUnmarkedBatchTail_FR027(t *testing.T) {
 	if err := db.Close(); err != nil {
 		t.Fatalf("Close: %v", err)
 	}
-	appendRawBytesForTest(t, buildActiveSegmentPathForTest(storeDir, 0), unmarkedLine)
+	appendRawBytesForTest(t, findSingleActiveSegmentPathForTest(t, storeDir), unmarkedLine)
 	reopenedDB := openDurableDBForTest(t, storeDir, nil)
 	defer reopenedDB.Close()
 	if _, exists := reopenedDB.byID[unmarkedCell.ID]; exists {

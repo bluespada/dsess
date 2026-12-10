@@ -3,13 +3,20 @@ package dsess
 import (
 	"bufio"
 	"bytes"
-	"crypto/sha256"
 	"encoding/hex"
 	"encoding/json"
 	"fmt"
 	"os"
 	"path/filepath"
 	"sort"
+
+	"github.com/google/uuid"
+	"lukechampine.com/blake3"
+)
+
+const (
+	segmentLeafContext = "github.com/bluespada/dsess 2026-12-10 segment leaf hash v2"
+	segmentNodeContext = "github.com/bluespada/dsess 2026-12-10 segment node hash v2"
 )
 
 type segmentTrailer struct {
@@ -24,13 +31,17 @@ type segmentTrailer struct {
 }
 
 type manifestEdit struct {
-	Type       string `json:"type"`
-	Segment    string `json:"segment,omitempty"`
-	SeqLo      int64  `json:"seqLo,omitempty"`
-	SeqHi      int64  `json:"seqHi,omitempty"`
-	Cells      int    `json:"cells,omitempty"`
-	Bytes      int64  `json:"bytes,omitempty"`
-	MerkleRoot string `json:"merkleRoot,omitempty"`
+	Type       string           `json:"type"`
+	Segment    string           `json:"segment,omitempty"`
+	SeqLo      int64            `json:"seqLo,omitempty"`
+	SeqHi      int64            `json:"seqHi,omitempty"`
+	Cells      int              `json:"cells,omitempty"`
+	Bytes      int64            `json:"bytes,omitempty"`
+	MerkleRoot string           `json:"merkleRoot,omitempty"`
+	LevelID    string           `json:"levelId,omitempty"`
+	FromRef    string           `json:"fromRef,omitempty"`
+	FromSeq    int64            `json:"fromSeq,omitempty"`
+	Contracts  []storedContract `json:"contracts,omitempty"`
 }
 
 type commitMarker struct {
@@ -64,9 +75,14 @@ func sealActiveSegmentLocked(db *DB) error {
 	}
 	seqLo := sealedCells[0].Seq
 	seqHi := sealedCells[len(sealedCells)-1].Seq
-	segmentName := formatSegmentFileName(seqLo)
 	var root string
 	if db.durable {
+		if db.activeSegment == "" {
+			if err := resolveActiveSegmentName(db); err != nil {
+				return err
+			}
+		}
+		segmentName := db.activeSegment
 		if db.sealedSegments[segmentName] {
 			root = db.prevSeal
 		} else {
@@ -124,7 +140,7 @@ func writeSealedSegment(db *DB, segmentName string, sealedCells []*Cell, seqLo i
 	segmentPath := filepath.Join(segmentsDir, segmentName)
 	segmentFile, err := os.OpenFile(segmentPath, os.O_CREATE|os.O_WRONLY|os.O_TRUNC, 0o600)
 	if err != nil {
-		return "", fmt.Errorf("create sealed segment: %w", err)
+		return "", fmt.Errorf("%w: create sealed segment: %w", ErrSealFailed, err)
 	}
 	bufferedWriter := bufio.NewWriterSize(segmentFile, 64*1024)
 	digests := make([][32]byte, 0, len(sealedCells))
@@ -137,7 +153,7 @@ func writeSealedSegment(db *DB, segmentName string, sealedCells []*Cell, seqLo i
 		}
 		if _, err := bufferedWriter.Write(line); err != nil {
 			segmentFile.Close()
-			return "", fmt.Errorf("write sealed segment: %w", err)
+			return "", fmt.Errorf("%w: write sealed segment: %w", ErrSealFailed, err)
 		}
 		digests = append(digests, hashSealedCellLine(line))
 		totalBytes += int64(len(line))
@@ -156,22 +172,22 @@ func writeSealedSegment(db *DB, segmentName string, sealedCells []*Cell, seqLo i
 	trailerLine, err := json.Marshal(trailer)
 	if err != nil {
 		segmentFile.Close()
-		return "", fmt.Errorf("marshal segment trailer: %w", err)
+		return "", fmt.Errorf("%w: marshal segment trailer: %w", ErrMarshalFailed, err)
 	}
 	if _, err := bufferedWriter.Write(append(trailerLine, '\n')); err != nil {
 		segmentFile.Close()
-		return "", fmt.Errorf("write segment trailer: %w", err)
+		return "", fmt.Errorf("%w: write segment trailer: %w", ErrSealFailed, err)
 	}
 	if err := bufferedWriter.Flush(); err != nil {
 		segmentFile.Close()
-		return "", fmt.Errorf("flush sealed segment: %w", err)
+		return "", fmt.Errorf("%w: flush sealed segment: %w", ErrSealFailed, err)
 	}
 	if err := segmentFile.Sync(); err != nil {
 		segmentFile.Close()
-		return "", fmt.Errorf("sync sealed segment: %w", err)
+		return "", fmt.Errorf("%w: sync sealed segment: %w", ErrSealFailed, err)
 	}
 	if err := segmentFile.Close(); err != nil {
-		return "", fmt.Errorf("close sealed segment: %w", err)
+		return "", fmt.Errorf("%w: close sealed segment: %w", ErrSealFailed, err)
 	}
 	if err := syncDirectoryPath(segmentsDir); err != nil {
 		return "", err
@@ -185,24 +201,34 @@ func writeSealedSegment(db *DB, segmentName string, sealedCells []*Cell, seqLo i
 }
 
 func replaceActiveSegmentFile(db *DB) error {
-	previousPath := filepath.Join(db.dir, "active", formatSegmentFileName(db.activeStartSeq))
+	previousSegmentName := db.activeSegment
+	activeDir := filepath.Join(db.dir, "active")
 	if db.activeFile != nil {
 		if err := db.activeFile.Close(); err != nil {
 			db.activeFile = nil
 			openActiveFile(db)
-			return fmt.Errorf("close sealed active segment: %w", err)
+			return fmt.Errorf("%w: close sealed active segment: %w", ErrSealFailed, err)
 		}
 		db.activeFile = nil
 	}
-	if err := os.Remove(previousPath); err != nil && !os.IsNotExist(err) {
-		openActiveFile(db)
-		return fmt.Errorf("remove sealed active segment: %w", err)
+	if previousSegmentName != "" {
+		previousPath := filepath.Join(activeDir, previousSegmentName)
+		if err := os.Remove(previousPath); err != nil && !os.IsNotExist(err) {
+			openActiveFile(db)
+			return fmt.Errorf("%w: remove sealed active segment: %w", ErrSealFailed, err)
+		}
 	}
+	nextSegmentName, err := newLevelSegmentName()
+	if err != nil {
+		openActiveFile(db)
+		return err
+	}
+	db.activeSegment = nextSegmentName
 	db.activeStartSeq = db.nextSeq
 	if err := openActiveFile(db); err != nil {
 		return err
 	}
-	return syncDirectoryPath(filepath.Join(db.dir, "active"))
+	return syncDirectoryPath(activeDir)
 }
 
 func marshalCellLineBytes(cell *Cell) ([]byte, error) {
@@ -215,12 +241,12 @@ func marshalCellLineBytes(cell *Cell) ([]byte, error) {
 	envelopeCell.Payload = json.RawMessage("null")
 	rawEnvelope, err := json.Marshal(envelopeCell)
 	if err != nil {
-		return nil, fmt.Errorf("marshal cell envelope: %w", err)
+		return nil, fmt.Errorf("%w: marshal cell envelope: %w", ErrMarshalFailed, err)
 	}
 	const nullPayloadField = `"payload":null`
 	fieldIndex := bytes.Index(rawEnvelope, []byte(nullPayloadField))
 	if fieldIndex < 0 {
-		return nil, fmt.Errorf("marshal cell envelope: payload field missing")
+		return nil, fmt.Errorf("%w: marshal cell envelope: payload field missing", ErrMarshalFailed)
 	}
 	line := make([]byte, 0, len(rawEnvelope)+len(payload))
 	line = append(line, rawEnvelope[:fieldIndex]...)
@@ -233,8 +259,9 @@ func marshalCellLineBytes(cell *Cell) ([]byte, error) {
 
 func combineLeafDigests(digests [][32]byte) string {
 	if len(digests) == 0 {
-		emptyHash := sha256.Sum256(nil)
-		return hex.EncodeToString(emptyHash[:])
+		var emptyDigest [32]byte
+		blake3.DeriveKey(emptyDigest[:], segmentLeafContext, nil)
+		return hex.EncodeToString(emptyDigest[:])
 	}
 	for len(digests) > 1 {
 		nextLevel := make([][32]byte, 0, (len(digests)+1)/2)
@@ -251,31 +278,32 @@ func combineLeafDigests(digests [][32]byte) string {
 }
 
 func hashSealedCellLine(line []byte) [32]byte {
-	hashState := sha256.New()
-	hashState.Write([]byte("dsess-leaf-v1\x00"))
-	hashState.Write(line)
 	var digest [32]byte
-	copy(digest[:], hashState.Sum(nil))
+	blake3.DeriveKey(digest[:], segmentLeafContext, line)
 	return digest
 }
 
 func hashNodePair(left [32]byte, right [32]byte) [32]byte {
-	hashState := sha256.New()
-	hashState.Write(left[:])
-	hashState.Write(right[:])
+	var pairInput [64]byte
+	copy(pairInput[:32], left[:])
+	copy(pairInput[32:], right[:])
 	var digest [32]byte
-	copy(digest[:], hashState.Sum(nil))
+	blake3.DeriveKey(digest[:], segmentNodeContext, pairInput[:])
 	return digest
 }
 
-func formatSegmentFileName(seqLo int64) string {
-	return fmt.Sprintf("seg-%020d.jsonl", seqLo)
+func newLevelSegmentName() (string, error) {
+	levelID, err := uuid.NewV7()
+	if err != nil {
+		return "", fmt.Errorf("%w: mint level segment name: %w", ErrStoreIO, err)
+	}
+	return levelID.String() + ".jsonl", nil
 }
 
 func appendManifestEdit(db *DB, edit manifestEdit) error {
 	editLine, err := json.Marshal(edit)
 	if err != nil {
-		return fmt.Errorf("marshal manifest edit: %w", err)
+		return fmt.Errorf("%w: marshal manifest edit: %w", ErrMarshalFailed, err)
 	}
 	manifestPath := filepath.Join(db.dir, "MANIFEST-000001.jsonl")
 	if existingBytes, readErr := os.ReadFile(manifestPath); readErr == nil {
@@ -289,18 +317,18 @@ func appendManifestEdit(db *DB, edit manifestEdit) error {
 			}
 		}
 	} else if !os.IsNotExist(readErr) {
-		return fmt.Errorf("read manifest: %w", readErr)
+		return fmt.Errorf("%w: read manifest: %w", ErrStoreIO, readErr)
 	}
 	manifestFile, err := os.OpenFile(manifestPath, os.O_CREATE|os.O_WRONLY|os.O_APPEND, 0o600)
 	if err != nil {
-		return fmt.Errorf("open manifest: %w", err)
+		return fmt.Errorf("%w: open manifest: %w", ErrSealFailed, err)
 	}
 	defer manifestFile.Close()
 	if _, err := manifestFile.Write(append(editLine, '\n')); err != nil {
-		return fmt.Errorf("write manifest edit: %w", err)
+		return fmt.Errorf("%w: write manifest edit: %w", ErrSealFailed, err)
 	}
 	if err := manifestFile.Sync(); err != nil {
-		return fmt.Errorf("sync manifest: %w", err)
+		return fmt.Errorf("%w: sync manifest: %w", ErrSealFailed, err)
 	}
 	return nil
 }
@@ -308,18 +336,18 @@ func appendManifestEdit(db *DB, edit manifestEdit) error {
 func writeFileSync(path string, content []byte) error {
 	fileHandle, err := os.OpenFile(path, os.O_CREATE|os.O_WRONLY|os.O_TRUNC, 0o600)
 	if err != nil {
-		return fmt.Errorf("create %s: %w", filepath.Base(path), err)
+		return fmt.Errorf("%w: create %s: %w", ErrStoreIO, filepath.Base(path), err)
 	}
 	if _, err := fileHandle.Write(content); err != nil {
 		fileHandle.Close()
-		return fmt.Errorf("write %s: %w", filepath.Base(path), err)
+		return fmt.Errorf("%w: write %s: %w", ErrStoreIO, filepath.Base(path), err)
 	}
 	if err := fileHandle.Sync(); err != nil {
 		fileHandle.Close()
-		return fmt.Errorf("sync %s: %w", filepath.Base(path), err)
+		return fmt.Errorf("%w: sync %s: %w", ErrStoreIO, filepath.Base(path), err)
 	}
 	if err := fileHandle.Close(); err != nil {
-		return fmt.Errorf("close %s: %w", filepath.Base(path), err)
+		return fmt.Errorf("%w: close %s: %w", ErrStoreIO, filepath.Base(path), err)
 	}
 	return nil
 }
@@ -327,11 +355,11 @@ func writeFileSync(path string, content []byte) error {
 func syncDirectoryPath(dir string) error {
 	dirFile, err := os.Open(dir)
 	if err != nil {
-		return fmt.Errorf("open directory %s: %w", dir, err)
+		return fmt.Errorf("%w: open directory %s: %w", ErrStoreIO, dir, err)
 	}
 	defer dirFile.Close()
 	if err := dirFile.Sync(); err != nil {
-		return fmt.Errorf("sync directory %s: %w", dir, err)
+		return fmt.Errorf("%w: sync directory %s: %w", ErrStoreIO, dir, err)
 	}
 	return nil
 }

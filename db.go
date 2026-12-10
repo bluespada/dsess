@@ -1,33 +1,36 @@
 package dsess
 
 import (
-	"errors"
 	"fmt"
 	"os"
 )
 
-// Options carries the per-DB seal limits. A nil Options value and each zero field resolve to the defaults at open. Negative field values cause open to return an error.
+// Options carries the per-DB seal limits and declared kind contracts. A nil Options value and each zero seal field resolve to the defaults at open. Negative seal field values and invalid contracts cause open to return an error.
 type Options struct {
 	SealCells int
 	SealBytes int64
+	Contracts []Contract
 }
 
 // DB is a cell store that holds cells in memory. DB is not safe for concurrent use: the caller serializes calls on a DB or confines a DB to one goroutine, including Close. Operations on a closed DB return an error.
 type DB struct {
-	durable   bool
-	dir       string
-	sealCells int
-	sealBytes int64
-	byID      map[string]*Cell
-	order     []string
-	leaf      string
-	nextSeq   int64
-	kinds     map[string]VerifyFunc
-	consumed  map[string]bool
-	closed    bool
+	durable         bool
+	dir             string
+	sealCells       int
+	sealBytes       int64
+	byID            map[string]*Cell
+	order           []string
+	leaf            string
+	nextSeq         int64
+	contracts       map[string]runtimeContract
+	storedContracts []storedContract
+	forkHistory     []forkHistoryRecord
+	consumed        map[string]bool
+	closed          bool
 
 	lockFile       *os.File
 	activeFile     *os.File
+	activeSegment  string
 	activeStartSeq int64
 	activeBytes    int64
 	prevSeal       string
@@ -49,16 +52,20 @@ const (
 	defaultSealBytes int64 = 16 * 1024 * 1024
 )
 
-// Open returns a DB for dir with durable enabled and seal limits resolved from opts. Open creates the store directory when absent, holds the writer lock until Close, and returns an error for an empty dir or a second writable open.
+// Open returns a DB for dir with durable enabled and seal limits resolved from opts. Open canonicalizes the contracts declared in opts before constructing the DB. Open creates the store directory when absent, holds the writer lock until Close, and returns an error for an empty dir, invalid contracts, or a second writable open.
 func Open(dir string, opts *Options) (*DB, error) {
 	if dir == "" {
-		return nil, errors.New("dir must not be empty")
+		return nil, fmt.Errorf("%w: dir must not be empty", ErrInvalidInput)
 	}
 	sealCells, sealBytes, err := resolveSealLimits(opts)
 	if err != nil {
 		return nil, err
 	}
-	db := createEmptyDB(true, dir, sealCells, sealBytes)
+	contractSet, err := canonicalizeContracts(extractDeclaredContracts(opts))
+	if err != nil {
+		return nil, err
+	}
+	db := createEmptyDB(true, dir, sealCells, sealBytes, contractSet)
 	if err := initializeDurableDB(db); err != nil {
 		db.releaseStoreFiles()
 		return nil, err
@@ -66,14 +73,18 @@ func Open(dir string, opts *Options) (*DB, error) {
 	return db, nil
 }
 
-// OpenMemory returns an in-memory DB with durable disabled and seal limits resolved from opts. OpenMemory writes no files.
+// OpenMemory returns an in-memory DB with durable disabled and seal limits resolved from opts. OpenMemory canonicalizes the contracts declared in opts before constructing the DB. OpenMemory writes no files.
 func OpenMemory(opts *Options) (*DB, error) {
 	sealCells, sealBytes, err := resolveSealLimits(opts)
 	if err != nil {
 		return nil, err
 	}
-	db := createEmptyDB(false, "", sealCells, sealBytes)
-	genesisCell, err := createGenesisCell(sealCells, sealBytes)
+	contractSet, err := canonicalizeContracts(extractDeclaredContracts(opts))
+	if err != nil {
+		return nil, err
+	}
+	db := createEmptyDB(false, "", sealCells, sealBytes, contractSet)
+	genesisCell, err := createGenesisCell(sealCells, sealBytes, contractSet.stored)
 	if err != nil {
 		return nil, err
 	}
@@ -93,37 +104,34 @@ func (db *DB) Close() error {
 	return nil
 }
 
-// RegisterKind registers verify under name on the DB. RegisterKind returns an error for an empty name, a duplicate name, or a closed DB.
-func (db *DB) RegisterKind(name string, verify VerifyFunc) error {
-	if err := requireOpenDB(db); err != nil {
-		return err
+func createEmptyDB(durable bool, dir string, sealCells int, sealBytes int64, contractSet canonicalContractSet) *DB {
+	runtimeContracts := contractSet.runtime
+	if runtimeContracts == nil {
+		runtimeContracts = make(map[string]runtimeContract)
 	}
-	if name == "" {
-		return errors.New("kind name must not be empty")
+	db := &DB{
+		durable:         durable,
+		dir:             dir,
+		sealCells:       sealCells,
+		sealBytes:       sealBytes,
+		byID:            make(map[string]*Cell),
+		contracts:       runtimeContracts,
+		storedContracts: contractSet.stored,
+		forkHistory:     []forkHistoryRecord{{seq: 0, contracts: copyStoredContracts(contractSet.stored)}},
+		consumed:        make(map[string]bool),
+		kvView:          make(map[string]kvViewEntry),
+		kvCache:         make(map[*Cell]kvParsedCell),
+		sealedSegments:  make(map[string]bool),
+		seenIDs:         make(map[string]bool),
 	}
-	if _, registered := db.kinds[name]; registered {
-		return fmt.Errorf("kind %q is already registered", name)
-	}
-	db.kinds[name] = verify
-	return nil
+	return db
 }
 
-func createEmptyDB(durable bool, dir string, sealCells int, sealBytes int64) *DB {
-	db := &DB{
-		durable:        durable,
-		dir:            dir,
-		sealCells:      sealCells,
-		sealBytes:      sealBytes,
-		byID:           make(map[string]*Cell),
-		kinds:          make(map[string]VerifyFunc),
-		consumed:       make(map[string]bool),
-		kvView:         make(map[string]kvViewEntry),
-		kvCache:        make(map[*Cell]kvParsedCell),
-		sealedSegments: make(map[string]bool),
-		seenIDs:        make(map[string]bool),
+func extractDeclaredContracts(opts *Options) []Contract {
+	if opts == nil {
+		return nil
 	}
-	seedBuiltinKinds(db.kinds)
-	return db
+	return opts.Contracts
 }
 
 func (db *DB) releaseStoreFiles() {
@@ -158,7 +166,7 @@ func (db *DB) closeDurableFiles() error {
 		db.lockFile = nil
 	}
 	if closeErr != nil {
-		return fmt.Errorf("close durable files: %w", closeErr)
+		return fmt.Errorf("%w: close durable files: %w", ErrStoreIO, closeErr)
 	}
 	db.quarantined = nil
 	db.kvCache = nil
@@ -173,10 +181,10 @@ func resolveSealLimits(opts *Options) (int, int64, error) {
 		return sealCells, sealBytes, nil
 	}
 	if opts.SealCells < 0 {
-		return 0, 0, fmt.Errorf("sealCells must not be negative: %d", opts.SealCells)
+		return 0, 0, fmt.Errorf("%w: sealCells must not be negative: %d", ErrInvalidInput, opts.SealCells)
 	}
 	if opts.SealBytes < 0 {
-		return 0, 0, fmt.Errorf("sealBytes must not be negative: %d", opts.SealBytes)
+		return 0, 0, fmt.Errorf("%w: sealBytes must not be negative: %d", ErrInvalidInput, opts.SealBytes)
 	}
 	if opts.SealCells != 0 {
 		sealCells = opts.SealCells
@@ -187,16 +195,9 @@ func resolveSealLimits(opts *Options) (int, int64, error) {
 	return sealCells, sealBytes, nil
 }
 
-func seedBuiltinKinds(kinds map[string]VerifyFunc) {
-	kinds[genesisKind] = nil
-	kinds[kvSetKind] = nil
-	kinds[kvDeleteKind] = nil
-	kinds[positionKind] = nil
-}
-
 func requireOpenDB(db *DB) error {
 	if db.closed {
-		return errors.New("db is closed")
+		return ErrDBClosed
 	}
 	return nil
 }

@@ -19,11 +19,11 @@ func TestLoadQuarantinesOrphanCell_FR031(t *testing.T) {
 	if err := writeCurrentPointer(storeDir); err != nil {
 		t.Fatalf("write CURRENT: %v", err)
 	}
-	seedDB := createEmptyDB(true, storeDir, defaultSealCells, defaultSealBytes)
+	seedDB := createEmptyDB(true, storeDir, defaultSealCells, defaultSealBytes, mustCanonicalizeBuiltinSetForTest(t))
 	if err := appendManifestEdit(seedDB, manifestEdit{Type: "snapshot"}); err != nil {
 		t.Fatalf("append manifest snapshot: %v", err)
 	}
-	genesisCell, err := createGenesisCell(defaultSealCells, defaultSealBytes)
+	genesisCell, err := createGenesisCell(defaultSealCells, defaultSealBytes, mustCanonicalizeBuiltinSetForTest(t).stored)
 	if err != nil {
 		t.Fatalf("create genesis: %v", err)
 	}
@@ -33,12 +33,12 @@ func TestLoadQuarantinesOrphanCell_FR031(t *testing.T) {
 		Seq:         1,
 		Timestamp:   time.Now().UTC(),
 		Kind:        kvSetKind,
-		Payload:     json.RawMessage(`{"k":"a","v":1}`),
+		Payload:     json.RawMessage(`{"key":"a","value":1}`),
 		ContentHash: "",
 	}
 	orphanCell.ContentHash = ComputeCellHash(orphanCell)
 	activeContent := joinLinesForTest(t, genesisCell, orphanCell)
-	if err := os.WriteFile(buildActiveSegmentPathForTest(storeDir, 0), activeContent, 0o600); err != nil {
+	if err := os.WriteFile(buildFreshActiveSegmentPathForTest(t, storeDir), activeContent, 0o600); err != nil {
 		t.Fatalf("write active segment: %v", err)
 	}
 	db := openDurableDBForTest(t, storeDir, nil)
@@ -62,11 +62,11 @@ func TestLoadRecoversIncompleteFreshInit_FR001(t *testing.T) {
 	if err := os.MkdirAll(filepath.Join(storeDir, "active"), 0o755); err != nil {
 		t.Fatalf("mkdir active: %v", err)
 	}
-	seedDB := createEmptyDB(true, storeDir, defaultSealCells, defaultSealBytes)
+	seedDB := createEmptyDB(true, storeDir, defaultSealCells, defaultSealBytes, mustCanonicalizeBuiltinSetForTest(t))
 	if err := appendManifestEdit(seedDB, manifestEdit{Type: "snapshot"}); err != nil {
 		t.Fatalf("append manifest snapshot: %v", err)
 	}
-	if err := os.WriteFile(buildActiveSegmentPathForTest(storeDir, 0), []byte("partial"), 0o600); err != nil {
+	if err := os.WriteFile(buildFreshActiveSegmentPathForTest(t, storeDir), []byte("partial"), 0o600); err != nil {
 		t.Fatalf("write partial active segment: %v", err)
 	}
 	db := openDurableDBForTest(t, storeDir, nil)
@@ -83,11 +83,11 @@ func TestLoadRecoversIncompleteFreshInit_FR001(t *testing.T) {
 func TestLoadRejectsCellWithUnresolvedDep_FR013(t *testing.T) {
 	storeDir := buildHandmadeStoreForLoadTest(t)
 	genesisCell := buildGenesisForLoadTest(t)
-	depCell := buildStagedCellForTest(t, Ref(genesisCell.ID), 1, `{"k":"b","v":2}`)
+	depCell := buildStagedCellForTest(t, Ref(genesisCell.ID), 1, `{"key":"b","value":2}`)
 	depCell.Deps = []Ref{"missing00000000000000000000000000"}
 	depCell.ContentHash = ComputeCellHash(depCell)
 	activeContent := joinLinesForTest(t, genesisCell, depCell)
-	if err := os.WriteFile(buildActiveSegmentPathForTest(storeDir, 0), activeContent, 0o600); err != nil {
+	if err := os.WriteFile(buildFreshActiveSegmentPathForTest(t, storeDir), activeContent, 0o600); err != nil {
 		t.Fatalf("write active segment: %v", err)
 	}
 	if _, err := Open(storeDir, nil); err == nil {
@@ -98,14 +98,14 @@ func TestLoadRejectsCellWithUnresolvedDep_FR013(t *testing.T) {
 func TestLoadRejectsDoubleConsumedRef_FR014(t *testing.T) {
 	storeDir := buildHandmadeStoreForLoadTest(t)
 	genesisCell := buildGenesisForLoadTest(t)
-	firstCell := buildStagedCellForTest(t, Ref(genesisCell.ID), 1, `{"k":"b","v":2}`)
+	firstCell := buildStagedCellForTest(t, Ref(genesisCell.ID), 1, `{"key":"b","value":2}`)
 	firstCell.Consumes = []Ref{Ref(genesisCell.ID)}
 	firstCell.ContentHash = ComputeCellHash(firstCell)
-	secondCell := buildStagedCellForTest(t, Ref(firstCell.ID), 2, `{"k":"c","v":3}`)
+	secondCell := buildStagedCellForTest(t, Ref(firstCell.ID), 2, `{"key":"c","value":3}`)
 	secondCell.Consumes = []Ref{Ref(genesisCell.ID)}
 	secondCell.ContentHash = ComputeCellHash(secondCell)
 	activeContent := joinLinesForTest(t, genesisCell, firstCell, secondCell)
-	if err := os.WriteFile(buildActiveSegmentPathForTest(storeDir, 0), activeContent, 0o600); err != nil {
+	if err := os.WriteFile(buildFreshActiveSegmentPathForTest(t, storeDir), activeContent, 0o600); err != nil {
 		t.Fatalf("write active segment: %v", err)
 	}
 	if _, err := Open(storeDir, nil); err == nil {
@@ -125,7 +125,7 @@ func buildHandmadeStoreForLoadTest(t *testing.T) string {
 	if err := writeCurrentPointer(storeDir); err != nil {
 		t.Fatalf("write CURRENT: %v", err)
 	}
-	seedDB := createEmptyDB(true, storeDir, defaultSealCells, defaultSealBytes)
+	seedDB := createEmptyDB(true, storeDir, defaultSealCells, defaultSealBytes, mustCanonicalizeBuiltinSetForTest(t))
 	if err := appendManifestEdit(seedDB, manifestEdit{Type: "snapshot"}); err != nil {
 		t.Fatalf("append manifest snapshot: %v", err)
 	}
@@ -134,7 +134,7 @@ func buildHandmadeStoreForLoadTest(t *testing.T) string {
 
 func buildGenesisForLoadTest(t *testing.T) *Cell {
 	t.Helper()
-	genesisCell, err := createGenesisCell(defaultSealCells, defaultSealBytes)
+	genesisCell, err := createGenesisCell(defaultSealCells, defaultSealBytes, mustCanonicalizeBuiltinSetForTest(t).stored)
 	if err != nil {
 		t.Fatalf("create genesis: %v", err)
 	}
@@ -153,7 +153,7 @@ func buildHandmadeStoreForTest(t *testing.T) string {
 	if err := writeCurrentPointer(storeDir); err != nil {
 		t.Fatalf("write CURRENT: %v", err)
 	}
-	seedDB := createEmptyDB(true, storeDir, defaultSealCells, defaultSealBytes)
+	seedDB := createEmptyDB(true, storeDir, defaultSealCells, defaultSealBytes, mustCanonicalizeBuiltinSetForTest(t))
 	if err := appendManifestEdit(seedDB, manifestEdit{Type: "snapshot"}); err != nil {
 		t.Fatalf("append manifest snapshot: %v", err)
 	}

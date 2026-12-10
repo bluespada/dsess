@@ -28,7 +28,7 @@ func TestRewindRetainsHistoryAndBranches_FR020_FR021(t *testing.T) {
 	if _, err := db.Set("k", json.RawMessage(`"branch"`)); err != nil {
 		t.Fatalf("Set branch: %v", err)
 	}
-	value, ok, err := db.Get("k")
+	value, ok, err := db.Get("k", GetOptions{})
 	if err != nil || !ok || string(value) != `"branch"` {
 		t.Fatalf("Get on branch = %s, %v, %v", value, ok, err)
 	}
@@ -63,7 +63,7 @@ func TestRewindSurvivesReopen_FR020(t *testing.T) {
 	if reopenedDB.leaf != string(firstRef) {
 		t.Fatalf("leaf after reopen = %q, want rewound %q", reopenedDB.leaf, firstRef)
 	}
-	value, ok, err := reopenedDB.Get("k")
+	value, ok, err := reopenedDB.Get("k", GetOptions{})
 	if err != nil || !ok || string(value) != `"one"` {
 		t.Fatalf("Get after reopen = %s, %v, %v", value, ok, err)
 	}

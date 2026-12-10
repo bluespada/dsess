@@ -14,25 +14,25 @@ func TestKVSetGetDelete_FR017_FR018_FR019(t *testing.T) {
 	if _, err := db.Set("name", json.RawMessage(`"first"`)); err != nil {
 		t.Fatalf("Set first: %v", err)
 	}
-	value, ok, err := db.Get("name")
+	value, ok, err := db.Get("name", GetOptions{})
 	if err != nil || !ok || string(value) != `"first"` {
 		t.Fatalf("Get first = %s, %v, %v", value, ok, err)
 	}
 	if _, err := db.Set("name", json.RawMessage(`"second"`)); err != nil {
 		t.Fatalf("Set second: %v", err)
 	}
-	value, ok, err = db.Get("name")
+	value, ok, err = db.Get("name", GetOptions{})
 	if err != nil || !ok || string(value) != `"second"` {
 		t.Fatalf("Get second = %s, %v, %v", value, ok, err)
 	}
 	if _, err := db.Delete("name"); err != nil {
 		t.Fatalf("Delete: %v", err)
 	}
-	value, ok, err = db.Get("name")
+	value, ok, err = db.Get("name", GetOptions{})
 	if err != nil || ok {
 		t.Fatalf("Get after delete = %s, %v, %v", value, ok, err)
 	}
-	if _, ok, err := db.Get("never-set"); err != nil || ok {
+	if _, ok, err := db.Get("never-set", GetOptions{}); err != nil || ok {
 		t.Fatalf("Get absent = %v, %v", ok, err)
 	}
 }

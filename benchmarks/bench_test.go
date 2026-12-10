@@ -61,7 +61,7 @@ func BenchmarkGetMemory_FR034(b *testing.B) {
 	b.ResetTimer()
 	for index := 0; index < b.N; index++ {
 		key := keys[index%len(keys)]
-		value, ok, err := db.Get(key)
+		value, ok, err := db.Get(key, dsess.GetOptions{})
 		if err != nil || !ok || len(value) == 0 {
 			b.Fatalf("Get %s = %s, %v, %v", key, value, ok, err)
 		}
@@ -83,14 +83,16 @@ func BenchmarkFindTextMemory_FR034(b *testing.B) {
 }
 
 func BenchmarkAppendBatchMemory_FR034(b *testing.B) {
-	db, err := dsess.OpenMemory(nil)
+	db, err := dsess.OpenMemory(&dsess.Options{Contracts: []dsess.Contract{
+		{Name: "bench.task", Version: 1, Prototype: benchTaskPayload{}},
+	}})
 	if err != nil {
 		b.Fatalf("OpenMemory: %v", err)
 	}
 	defer db.Close()
 	inputs := make([]dsess.CellInput, 0, 100)
 	for index := 0; index < 100; index++ {
-		inputs = append(inputs, dsess.CellInput{Kind: "kv.set", Payload: json.RawMessage(`{"key":"batch","value":1}`)})
+		inputs = append(inputs, dsess.CellInput{Kind: "bench.task", Payload: json.RawMessage(`{"title":"batch","done":false,"priority":1}`)})
 	}
 	b.ResetTimer()
 	for index := 0; index < b.N; index++ {
@@ -233,7 +235,7 @@ func BenchmarkGetDurable_FR034(b *testing.B) {
 	b.ResetTimer()
 	for index := 0; index < b.N; index++ {
 		key := keys[index%len(keys)]
-		value, ok, err := db.Get(key)
+		value, ok, err := db.Get(key, dsess.GetOptions{})
 		if err != nil || !ok || len(value) == 0 {
 			b.Fatalf("Get %s = %s, %v, %v", key, value, ok, err)
 		}
@@ -282,7 +284,7 @@ func BenchmarkSealAndReopenDurable_FR034(b *testing.B) {
 				b.Fatalf("reopen: %v", err)
 			}
 			b.StopTimer()
-			value, ok, err := reopenedDB.Get("item:000001")
+			value, ok, err := reopenedDB.Get("item:000001", dsess.GetOptions{})
 			if err != nil || !ok || len(value) == 0 {
 				b.Fatalf("Get after reopen = %s, %v, %v", value, ok, err)
 			}

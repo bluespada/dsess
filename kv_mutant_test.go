@@ -17,7 +17,7 @@ func TestShouldReturnNewestValueWhenKeyOverwritten_FR018(t *testing.T) {
 	if _, err := db.Set("k", json.RawMessage(`"new"`)); err != nil {
 		t.Fatalf("Set new: %v", err)
 	}
-	value, ok, err := db.Get("k")
+	value, ok, err := db.Get("k", GetOptions{})
 	if err != nil || !ok {
 		t.Fatalf("Get = %s, %v, %v", value, ok, err)
 	}
@@ -42,7 +42,7 @@ func TestShouldRestoreValueWhenRewindingPastDelete_FR020(t *testing.T) {
 	if err := db.Rewind(setRef); err != nil {
 		t.Fatalf("Rewind: %v", err)
 	}
-	value, ok, err := db.Get("k")
+	value, ok, err := db.Get("k", GetOptions{})
 	if err != nil || !ok {
 		t.Fatalf("Get after rewind past delete = %s, %v, %v", value, ok, err)
 	}
@@ -60,12 +60,12 @@ func TestShouldIsolateReturnedPayloadMutation_FR010(t *testing.T) {
 	if _, err := db.Set("k", json.RawMessage(`"alpha"`)); err != nil {
 		t.Fatalf("Set: %v", err)
 	}
-	returnedValue, ok, err := db.Get("k")
+	returnedValue, ok, err := db.Get("k", GetOptions{})
 	if err != nil || !ok {
 		t.Fatalf("first Get = %s, %v, %v", returnedValue, ok, err)
 	}
 	returnedValue[1] = 'X'
-	secondValue, ok, err := db.Get("k")
+	secondValue, ok, err := db.Get("k", GetOptions{})
 	if err != nil || !ok {
 		t.Fatalf("second Get = %s, %v, %v", secondValue, ok, err)
 	}
@@ -80,9 +80,8 @@ func TestShouldSkipMalformedKVCellWhenIterating_FR025(t *testing.T) {
 		t.Fatalf("OpenMemory: %v", err)
 	}
 	defer db.Close()
-	if _, err := db.Append(kvSetKind, json.RawMessage(`[1,2]`)); err != nil {
-		t.Fatalf("Append malformed kv cell: %v", err)
-	}
+	malformedCell := buildStagedCellForTest(t, Ref(db.leaf), 1, `[1,2]`)
+	db.kvOrder = append(db.kvOrder, malformedCell)
 	if _, err := db.Set("good", json.RawMessage(`"v"`)); err != nil {
 		t.Fatalf("Set good: %v", err)
 	}

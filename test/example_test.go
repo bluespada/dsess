@@ -18,7 +18,7 @@ func ExampleDB_Set() {
 		fmt.Println("set failed")
 		return
 	}
-	value, ok, err := db.Get("todo:1")
+	value, ok, err := db.Get("todo:1", dsess.GetOptions{})
 	if err != nil || !ok {
 		fmt.Println("get failed")
 		return

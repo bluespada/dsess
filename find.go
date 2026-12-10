@@ -7,12 +7,13 @@ import (
 	"unicode"
 )
 
-// FindQuery carries the filters for Find. Text ranks matches by BM25 score. Prefix returns the latest kv.set cell per matching key when Text is empty and restricts text hits to matching keys when Text is set. Kind restricts results to one kind. A Limit of zero or less returns every match.
+// FindQuery carries the filters for Find. Text ranks matches by BM25 score. Prefix returns the latest kv.set cell per matching key when Text is empty and restricts text hits to matching keys when Text is set. Kind restricts results to one kind. A Limit of zero or less returns every match. IncludeConsumed includes consumed cells in the candidate set; the zero value excludes consumed cells before kind filtering, text scoring, prefix selection, and limit.
 type FindQuery struct {
-	Text   string
-	Prefix string
-	Kind   string
-	Limit  int
+	Text            string
+	Prefix          string
+	Kind            string
+	Limit           int
+	IncludeConsumed bool
 }
 
 // Hit carries one Find result with its relevance score and cell snapshot. Score is zero for non-text queries.
@@ -27,12 +28,16 @@ type scoredCell struct {
 	score float64
 }
 
-// Find returns cells on the current leaf path matching query. Text matches rank by descending BM25 score with seq order breaking ties. Find returns an error for a closed DB.
+// Find returns cells on the current leaf path matching query. Find excludes consumed cells unless query.IncludeConsumed is true. Text matches rank by descending BM25 score with seq order breaking ties. Find returns an error for a closed DB.
 func (db *DB) Find(query FindQuery) ([]Hit, error) {
 	if err := requireOpenDB(db); err != nil {
 		return nil, err
 	}
-	candidates := filterCellsByKind(collectLeafPathCells(db), query.Kind)
+	candidates := collectLeafPathCells(db)
+	if !query.IncludeConsumed {
+		candidates = excludeConsumedCells(db, candidates)
+	}
+	candidates = filterCellsByKind(candidates, query.Kind)
 	var scoredCells []scoredCell
 	switch {
 	case query.Text != "":
@@ -55,6 +60,16 @@ func (db *DB) Find(query FindQuery) ([]Hit, error) {
 		hits = append(hits, Hit{Ref: Ref(scored.cell.ID), Score: scored.score, Cell: cloneCell(scored.cell)})
 	}
 	return hits, nil
+}
+
+func excludeConsumedCells(db *DB, cells []*Cell) []*Cell {
+	filteredCells := make([]*Cell, 0, len(cells))
+	for _, cell := range cells {
+		if !db.consumed[cell.ID] {
+			filteredCells = append(filteredCells, cell)
+		}
+	}
+	return filteredCells
 }
 
 func filterCellsByKind(cells []*Cell, kind string) []*Cell {

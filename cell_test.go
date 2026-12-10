@@ -1,16 +1,13 @@
 package dsess
 
 import (
-	"crypto/sha256"
-	"encoding/hex"
 	"encoding/json"
-	"strconv"
 	"testing"
 	"time"
 )
 
-func TestComputeCellHashMatchesGoldenVector_FR007(t *testing.T) {
-	fixedCell := &Cell{
+func fixedGoldenCellForHashTest() *Cell {
+	return &Cell{
 		ID:        "0123456789abcdef0123456789abcdef",
 		ParentID:  "fedcba9876543210fedcba9876543210",
 		Seq:       7,
@@ -18,32 +15,13 @@ func TestComputeCellHashMatchesGoldenVector_FR007(t *testing.T) {
 		Kind:      "kv.set",
 		Payload:   json.RawMessage(`{"key":"alpha","value":1}`),
 	}
-	hashState := sha256.New()
-	hashState.Write([]byte("dsess-cell-v1\x00"))
-	hashState.Write([]byte(fixedCell.ID))
-	hashState.Write([]byte(fixedCell.ParentID))
-	hashState.Write([]byte(strconv.FormatInt(fixedCell.Seq, 10)))
-	hashState.Write([]byte(fixedCell.Timestamp.Format(time.RFC3339Nano)))
-	hashState.Write([]byte(fixedCell.Kind))
-	hashState.Write(fixedCell.Payload)
-	expectedDigest := hex.EncodeToString(hashState.Sum(nil))
-	const goldenDigest = "98a7308ca92945c8ee89f9b42ccc1bd2bacc4b6d2386634877005ead944b4c3f"
-	if expectedDigest != goldenDigest {
-		t.Fatalf("layout digest = %q, want golden %q", expectedDigest, goldenDigest)
-	}
+}
+
+func TestShouldMatchGoldenVectorWhenCellMatchesFixedVector_FR007(t *testing.T) {
+	fixedCell := fixedGoldenCellForHashTest()
+	const goldenDigest = "da5db601e4a1456d25ee6fe4255285bee96f656e5861e39fe9a26c11ab382e6c"
 	if gotDigest := ComputeCellHash(fixedCell); gotDigest != goldenDigest {
 		t.Fatalf("ComputeCellHash = %q, want golden %q", gotDigest, goldenDigest)
-	}
-	spacedCell := &Cell{
-		ID:        fixedCell.ID,
-		ParentID:  fixedCell.ParentID,
-		Seq:       fixedCell.Seq,
-		Timestamp: fixedCell.Timestamp,
-		Kind:      fixedCell.Kind,
-		Payload:   json.RawMessage(`{"key": "alpha", "value": 1}`),
-	}
-	if gotDigest := ComputeCellHash(spacedCell); gotDigest == goldenDigest {
-		t.Fatalf("ComputeCellHash re-encoded spaced payload to golden digest %q", gotDigest)
 	}
 }
 

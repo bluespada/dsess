@@ -4,13 +4,14 @@ package dsess
 
 import (
 	"crypto/rand"
-	"crypto/sha256"
+	"encoding/binary"
 	"encoding/hex"
 	"encoding/json"
 	"fmt"
 	"strconv"
-	"strings"
 	"time"
+
+	"lukechampine.com/blake3"
 )
 
 // Ref identifies a cell stored in a DB.
@@ -34,44 +35,65 @@ const (
 	kvSetKind    = "kv.set"
 	kvDeleteKind = "kv.delete"
 	positionKind = "position"
+	consumeKind  = "consume"
+	forkKind     = "fork"
+)
+
+const (
+	cellHashContext = "github.com/bluespada/dsess 2026-12-10 cell content hash v2"
+	genesisFormat   = 2
 )
 
 type genesisPayload struct {
-	SealCells int   `json:"sealCells"`
-	SealBytes int64 `json:"sealBytes"`
+	Format    int              `json:"format"`
+	SealCells int              `json:"sealCells"`
+	SealBytes int64            `json:"sealBytes"`
+	Contracts []storedContract `json:"contracts,omitempty"`
 }
 
-// ComputeCellHash returns the hex SHA-256 digest over the dsess-cell-v1 domain prefix, ID, ParentID, decimal Seq, Timestamp, Kind, comma-joined Deps and Consumes, and raw Payload bytes. ComputeCellHash returns an empty string for a nil cell.
+// ComputeCellHash returns the 32-byte hex BLAKE3 derive-key digest over length-prefixed ID, ParentID, decimal Seq, RFC3339Nano Timestamp, Kind, counted Deps, counted Consumes, and raw Payload fields. ComputeCellHash returns an empty string for a nil cell.
 func ComputeCellHash(cell *Cell) string {
 	if cell == nil {
 		return ""
 	}
-	hashState := sha256.New()
-	// hash input: domain prefix, id, parentId, decimal seq, timestamp, kind, deps, consumes, raw payload bytes
-	hashState.Write([]byte("dsess-cell-v1\x00"))
-	hashState.Write([]byte(cell.ID))
-	hashState.Write([]byte(cell.ParentID))
-	hashState.Write([]byte(strconv.FormatInt(cell.Seq, 10)))
-	hashState.Write([]byte(cell.Timestamp.Format(time.RFC3339Nano)))
-	hashState.Write([]byte(cell.Kind))
-	hashState.Write([]byte(joinRefStrings(cell.Deps)))
-	hashState.Write([]byte(joinRefStrings(cell.Consumes)))
-	hashState.Write(cell.Payload)
-	return hex.EncodeToString(hashState.Sum(nil))
+	hashInput := make([]byte, 0, 64+len(cell.Payload))
+	// hash input: 8-byte big-endian length prefix per field, 8-byte big-endian count before each ref list
+	hashInput = writeLengthPrefixedField(hashInput, []byte(cell.ID))
+	hashInput = writeLengthPrefixedField(hashInput, []byte(cell.ParentID))
+	hashInput = writeLengthPrefixedField(hashInput, []byte(strconv.FormatInt(cell.Seq, 10)))
+	hashInput = writeLengthPrefixedField(hashInput, []byte(cell.Timestamp.Format(time.RFC3339Nano)))
+	hashInput = writeLengthPrefixedField(hashInput, []byte(cell.Kind))
+	hashInput = writeRefCount(hashInput, len(cell.Deps))
+	for _, ref := range cell.Deps {
+		hashInput = writeLengthPrefixedField(hashInput, []byte(string(ref)))
+	}
+	hashInput = writeRefCount(hashInput, len(cell.Consumes))
+	for _, ref := range cell.Consumes {
+		hashInput = writeLengthPrefixedField(hashInput, []byte(string(ref)))
+	}
+	hashInput = writeLengthPrefixedField(hashInput, cell.Payload)
+	var digest [32]byte
+	blake3.DeriveKey(digest[:], cellHashContext, hashInput)
+	return hex.EncodeToString(digest[:])
 }
 
-func joinRefStrings(refs []Ref) string {
-	names := make([]string, 0, len(refs))
-	for _, ref := range refs {
-		names = append(names, string(ref))
-	}
-	return strings.Join(names, ",")
+func writeLengthPrefixedField(input []byte, field []byte) []byte {
+	var lengthBytes [8]byte
+	binary.BigEndian.PutUint64(lengthBytes[:], uint64(len(field)))
+	input = append(input, lengthBytes[:]...)
+	return append(input, field...)
+}
+
+func writeRefCount(input []byte, count int) []byte {
+	var countBytes [8]byte
+	binary.BigEndian.PutUint64(countBytes[:], uint64(count))
+	return append(input, countBytes[:]...)
 }
 
 func generateCellID() (string, error) {
 	var rawID [16]byte
 	if _, err := rand.Read(rawID[:]); err != nil {
-		return "", fmt.Errorf("mint cell id: %w", err)
+		return "", fmt.Errorf("%w: mint cell id: %w", ErrMintCellID, err)
 	}
 	return hex.EncodeToString(rawID[:]), nil
 }
@@ -94,14 +116,14 @@ func copyRefs(refs []Ref) []Ref {
 	return copiedRefs
 }
 
-func createGenesisCell(sealCells int, sealBytes int64) (*Cell, error) {
+func createGenesisCell(sealCells int, sealBytes int64, contracts []storedContract) (*Cell, error) {
 	cellID, err := generateCellID()
 	if err != nil {
 		return nil, err
 	}
-	payload, err := json.Marshal(genesisPayload{SealCells: sealCells, SealBytes: sealBytes})
+	payload, err := json.Marshal(genesisPayload{Format: genesisFormat, SealCells: sealCells, SealBytes: sealBytes, Contracts: contracts})
 	if err != nil {
-		return nil, fmt.Errorf("marshal genesis payload: %w", err)
+		return nil, fmt.Errorf("%w: marshal genesis payload: %w", ErrMarshalFailed, err)
 	}
 	genesisCell := &Cell{
 		ID:        cellID,

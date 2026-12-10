@@ -37,7 +37,10 @@ func TestShouldSealAtByteLimit_FR004(t *testing.T) {
 }
 
 func TestShouldRejectSecondConsumeWithinSameBatch_FR014(t *testing.T) {
-	db, err := OpenMemory(nil)
+	db, err := OpenMemory(&Options{Contracts: []Contract{{Name: "result", Version: 1, Prototype: struct {
+		Key   string `json:"key"`
+		Value int    `json:"value"`
+	}{}}}})
 	if err != nil {
 		t.Fatalf("OpenMemory: %v", err)
 	}
@@ -48,8 +51,8 @@ func TestShouldRejectSecondConsumeWithinSameBatch_FR014(t *testing.T) {
 	}
 	leafBeforeBatch := db.leaf
 	_, err = db.AppendBatch([]CellInput{
-		{Kind: kvSetKind, Payload: json.RawMessage(`{"key":"x","value":1}`), Consumes: []Ref{targetRef}},
-		{Kind: kvSetKind, Payload: json.RawMessage(`{"key":"y","value":2}`), Consumes: []Ref{targetRef}},
+		{Kind: "result", Payload: json.RawMessage(`{"key":"x","value":1}`), Consumes: []Ref{targetRef}},
+		{Kind: "result", Payload: json.RawMessage(`{"key":"y","value":2}`), Consumes: []Ref{targetRef}},
 	})
 	if err == nil {
 		t.Fatal("batch with staged double consume succeeded, want error")
@@ -60,12 +63,15 @@ func TestShouldRejectSecondConsumeWithinSameBatch_FR014(t *testing.T) {
 }
 
 func TestShouldRejectConsumesRefThatDoesNotExist_FR014(t *testing.T) {
-	db, err := OpenMemory(nil)
+	db, err := OpenMemory(&Options{Contracts: []Contract{{Name: "result", Version: 1, Prototype: struct {
+		Key   string `json:"key"`
+		Value int    `json:"value"`
+	}{}}}})
 	if err != nil {
 		t.Fatalf("OpenMemory: %v", err)
 	}
 	defer db.Close()
-	_, err = db.AppendBatch([]CellInput{{Kind: kvSetKind, Payload: json.RawMessage(`{"key":"x","value":1}`), Consumes: []Ref{"missing00000000000000000000000000"}}})
+	_, err = db.AppendBatch([]CellInput{{Kind: "result", Payload: json.RawMessage(`{"key":"x","value":1}`), Consumes: []Ref{"missing00000000000000000000000000"}}})
 	if err == nil {
 		t.Fatal("append consuming nonexistent ref succeeded, want error")
 	}
@@ -83,17 +89,18 @@ func TestShouldRejectEmptyBatch_FR015(t *testing.T) {
 }
 
 func TestShouldIgnoreVerifierMutationOfCandidateCell_FR010(t *testing.T) {
-	db, err := OpenMemory(nil)
+	db, err := OpenMemory(&Options{Contracts: []Contract{
+		{Name: "mutating", Version: 1, Prototype: struct {
+			X int `json:"x"`
+		}{}, Verify: func(cell *Cell) error {
+			cell.Payload[0] = 'X'
+			return nil
+		}},
+	}})
 	if err != nil {
 		t.Fatalf("OpenMemory: %v", err)
 	}
 	defer db.Close()
-	if err := db.RegisterKind("mutating", func(cell *Cell) error {
-		cell.Payload[0] = 'X'
-		return nil
-	}); err != nil {
-		t.Fatalf("RegisterKind: %v", err)
-	}
 	ref, err := db.Append("mutating", json.RawMessage(`{"x":1}`))
 	if err != nil {
 		t.Fatalf("Append mutating kind: %v", err)
