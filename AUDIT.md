@@ -1,12 +1,16 @@
 # Release audit
 
-Recorded 2026-12-10 on host CheyTac, linux/amd64, go1.27.5-X:nodwarf5, for PRD 001 first release.
+Recorded 2026-12-10 on host CheyTac, linux/amd64, go1.27.5-X:nodwarf5, for PRD 002 format v2 release.
 
-- Module dependencies: `go list -m all` prints only `github.com/bluespada/dsess`; `go.mod` has zero `require` directives (NFR-001).
-- JSON record audit: `TestIntegrationPersistedLinesParseAsJSON_NFR002` in `test/` opens a durable store, seals it, appends after sealing, closes it, then parses every persisted `.jsonl` line and `CURRENT.json` from disk (NFR-002).
-- Exported API count: 23 top-level declarations from `go doc -all .` (types, functions, and methods; struct fields are not separate declarations), at most 30 (NFR-003).
-- Source file sizes: largest file is 457 lines (`db_test.go`); no source file exceeds 600 lines (NFR-004).
-- Test suite timing: `go test -count=1 ./...` passes in 0.336s wall time on the audit host, within 60 seconds (NFR-005).
-- Kill recovery: `TestIntegrationKillAndReopen_FR009` in `test/` writes from a child process, kills it with SIGKILL after the acknowledged Set, and verifies the value after reopen (NFR-009).
-- Benchmarks: recorded in `benchmarks/RESULTS.md`; in-memory Get and text Find meet the NFR-007 and NFR-008 targets.
+- Module dependencies: `go list -m all` prints exactly these three lines, and `go.mod` requires only the two pinned external modules (NFR-001):
+  - `github.com/bluespada/dsess`
+  - `github.com/google/uuid v1.6.0`
+  - `lukechampine.com/blake3 v1.0.0`
+- JSON record audit: `TestIntegrationPersistedLinesParseAsJSON_NFR002` in `test/` opens a durable store, seals it, appends after sealing, closes it, then parses every persisted `.jsonl` line and `CURRENT.json` from disk.
+- Exported API count: 39 top-level declarations from `go doc -all .` (types, functions, methods, and error sentinels; struct fields are not separate declarations), at most 40 (NFR-002).
+- Source file sizes: by `wc -l *.go` at the repository root the largest file is 593 lines (`fork_mutant_test.go`), and no source file exceeds 600 lines (NFR-004). The largest non-test file is 575 lines (`load.go`).
+- Test suite timing: `go test -count=1 ./...` passes with 0.710s wall time measured on the audit host.
+- Kill recovery: `TestIntegrationKillAndReopen_FR009` in `test/` writes from a child process, kills it with SIGKILL after the acknowledged Set, and verifies the value after reopen.
+- Benchmarks: recorded in `benchmarks/RESULTS.md` from an actual run of `go test -run '^$' -bench . -benchmem -benchtime=100x ./benchmarks/` on the audit host, with that bounded 100x setting stated in the results file. In that run in-memory Get averaged 233.0 ns/op and text Find averaged 24.5 ms/op over the 10,000-cell fixture, meeting the NFR-005 targets of 100 microseconds and 50 milliseconds.
+- Examples: `go run ./examples/todo`, `go run ./examples/agent-session`, and `go run ./examples/concurrent-use` all exit zero.
 - Formatting and vet: `gofmt -l .` prints nothing and `go vet ./...` passes.

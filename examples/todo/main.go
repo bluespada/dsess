@@ -9,6 +9,10 @@ import (
 	"github.com/bluespada/dsess"
 )
 
+type todoNotePayload struct {
+	Text string `json:"text"`
+}
+
 func main() {
 	if err := runExampleProgram(); err != nil {
 		fmt.Fprintln(os.Stderr, err)
@@ -22,14 +26,13 @@ func runExampleProgram() error {
 		return fmt.Errorf("create store directory: %w", err)
 	}
 	defer os.RemoveAll(storeDir)
-	db, err := dsess.Open(filepath.Join(storeDir, "todo"), nil)
+	db, err := dsess.Open(filepath.Join(storeDir, "todo"), &dsess.Options{Contracts: []dsess.Contract{
+		{Name: "todo.note", Version: 1, Prototype: todoNotePayload{}},
+	}})
 	if err != nil {
 		return fmt.Errorf("open store: %w", err)
 	}
 	defer db.Close()
-	if err := db.RegisterKind("todo.note", nil); err != nil {
-		return fmt.Errorf("register kind: %w", err)
-	}
 	firstRef, err := db.Set("todo:1", json.RawMessage(`{"title":"ship dsess","done":false}`))
 	if err != nil {
 		return fmt.Errorf("set todo:1: %w", err)
@@ -40,7 +43,7 @@ func runExampleProgram() error {
 	if _, err := db.Append("todo.note", json.RawMessage(`{"text":"ship before friday"}`)); err != nil {
 		return fmt.Errorf("append note: %w", err)
 	}
-	value, ok, err := db.Get("todo:1")
+	value, ok, err := db.Get("todo:1", dsess.GetOptions{})
 	if err != nil {
 		return fmt.Errorf("get todo:1: %w", err)
 	}
@@ -59,7 +62,7 @@ func runExampleProgram() error {
 	if _, err := db.Set("todo:1", json.RawMessage(`{"title":"ship dsess branch","done":true}`)); err != nil {
 		return fmt.Errorf("set branch todo:1: %w", err)
 	}
-	branchValue, ok, err := db.Get("todo:1")
+	branchValue, ok, err := db.Get("todo:1", dsess.GetOptions{})
 	if err != nil {
 		return fmt.Errorf("get branch todo:1: %w", err)
 	}
