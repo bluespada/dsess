@@ -233,6 +233,7 @@ func TestShouldReturnErrCorruptStoreWhenSealedSegmentByteChanges_FR017(t *testin
 }
 
 func TestShouldReturnErrSealFailedWhenSealingWithReadonlyActiveDir_FR015(t *testing.T) {
+	skipReadonlyDirectorySealTestOnWindows(t)
 	storeDir := t.TempDir()
 	db := openDurableDBForTest(t, storeDir, nil)
 	activeDir := filepath.Join(storeDir, "active")

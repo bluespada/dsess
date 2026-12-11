@@ -6,6 +6,7 @@ import (
 	"errors"
 	"os"
 	"path/filepath"
+	"runtime"
 	"strings"
 	"testing"
 	"time"
@@ -17,7 +18,15 @@ func openDurableDBForTest(t *testing.T, storeDir string, opts *Options) *DB {
 	if err != nil {
 		t.Fatalf("Open: %v", err)
 	}
+	t.Cleanup(func() { _ = db.Close() })
 	return db
+}
+
+func skipReadonlyDirectorySealTestOnWindows(t *testing.T) {
+	t.Helper()
+	if runtime.GOOS == "windows" {
+		t.Skip("read-only directory attribute does not block file creation on windows")
+	}
 }
 
 func appendKVSetCell(t *testing.T, db *DB, payload string) Ref {

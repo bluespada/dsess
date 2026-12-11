@@ -15,7 +15,7 @@ Dsess is a small embeddable Go library for keeping a history you can branch. It 
 
 ## Getting started
 
-The library is used from your own module by importing `github.com/bluespada/dsess`. Linux only, because the single-writer lock uses flock.
+The library is used from your own module by importing `github.com/bluespada/dsess`. The single-writer lock uses flock on unix and LockFileEx on Windows, so the module builds for Linux, macOS, the BSDs, and Windows. Directory sync is not performed on Windows; after a power loss, recently created or renamed directory entries rely on NTFS journal replay while synced file contents stay durable. Only `ErrStoreIO` is stable across platforms when a second open is refused; errno values and message text differ.
 
 ## Usage
 
@@ -58,7 +58,8 @@ Recorded numbers live in benchmarks/RESULTS.md. In the format v2 run, in-memory 
 
 ## Limits of this version
 
-- Linux only; one writer process at a time; no read-only viewer mode.
+- One writer process at a time per store, enforced cross-platform by the file lock; no read-only viewer mode.
+- On Windows, `0600` file modes do not restrict other local users; NTFS ACLs inherited from the parent directory govern store readability.
 - Single-goroutine by contract: serialize calls yourself or confine each DB to one goroutine — see examples/concurrent-use.
 - Payloads are capped per cell at 16 MiB by default (`Options.MaxPayloadBytes`); the resolved limit is recorded in the genesis record, and reopening with a different limit fails. Stores in the previous genesis format are rejected; create a new store.
 - Sequence mode is an open option and is recorded in the genesis record. The default hash mode stores each cell sequence as its chained BLAKE3 digest string, with the genesis prev-hash link set to 64 zeros. `Options.DisableHash: true` selects numeric mode instead: sequences are decimal strings starting at `"0"` for genesis, no cell or segment hashes are computed, appends past the maximum int64 fail, and modified payload bytes are not detected by hash. Reopening a store in the other mode fails with `ErrKindGenesisMismatch`.

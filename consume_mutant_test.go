@@ -356,6 +356,7 @@ func TestShouldSetDeleteAndRewindWhenReservedGateActive_FR014(t *testing.T) {
 }
 
 func TestShouldReturnConsumeRefWhenSealFailsAfterCommit_FR013_FR014(t *testing.T) {
+	skipReadonlyDirectorySealTestOnWindows(t)
 	storeDir := t.TempDir()
 	db := openDurableDBForTest(t, storeDir, &Options{SealCells: 3})
 	defer db.Close()

@@ -1,0 +1,46 @@
+- name: Platform writer lock and directory sync
+  description: Split the writer lock and directory sync into unix and windows helpers behind the common store code.
+  content: |
+    Satisfies: FR-001, FR-002, FR-003, FR-004
+
+    Owns lock.go common acquisition calling a platform lock helper,
+    the unix helper (flock plus open-and-sync directory) under an
+    explicit unix build tag, the windows helper (LockFileEx plus
+    no-op directory sync) in the windows-suffixed file, and removal
+    of the directory sync helper from segment.go. No new external
+    dependencies. AGENTS.md platform wording and file list update in
+    the same change.
+  status: complete
+  dependsOn: []
+  goals:
+    - GOOS=windows go build ./... passes and GOOS=darwin go build ./... passes with no new dependencies in go.mod
+    - Unix writer lock behavior is unchanged (second writable open refused, open after close succeeds, linux test suite green)
+    - Directory sync call sites behave the same from caller view on both platform files
+    - go vet ./... and go test ./... pass on linux
+  authored:
+    - bluespada
+  createdAt: 2026-12-11T14:10:42Z
+  updatedAt: 2026-12-11T14:12:24Z
+
+- name: Portable test signal and platform docs
+  description: Replace the unix-only test kill signal and document cross-platform support.
+  content: |
+    Satisfies: FR-005, FR-001
+
+    Owns the kill-recovery integration test signal change in
+    test/integration_test.go (portable process kill, no syscall
+    import), the README platform lines, and the AUDIT.md PRD 007
+    addendum recording cross-compile gates and the compile-only
+    Windows verification boundary.
+  status: complete
+  dependsOn:
+    - Platform writer lock and directory sync
+  goals:
+    - GOOS=windows go vet ./... passes including test packages
+    - README no longer claims Linux only and states the supported platforms
+    - Exported declaration count from go doc is unchanged at or under 40 and no source file exceeds 600 lines
+    - gofmt -l . reports nothing, go vet ./... passes, go test ./... passes
+  authored:
+    - bluespada
+  createdAt: 2026-12-11T14:10:42Z
+  updatedAt: 2026-12-11T14:12:24Z

@@ -9,7 +9,6 @@ import (
 	"os/exec"
 	"path/filepath"
 	"strings"
-	"syscall"
 	"testing"
 
 	"github.com/bluespada/dsess"
@@ -21,6 +20,7 @@ func openDurableStoreForTest(t *testing.T, storeDir string, opts *dsess.Options)
 	if err != nil {
 		t.Fatalf("Open: %v", err)
 	}
+	t.Cleanup(func() { _ = db.Close() })
 	return db
 }
 
@@ -82,6 +82,7 @@ func TestIntegrationTornTailRecovery_FR027(t *testing.T) {
 	if err != nil {
 		t.Fatalf("open active segment: %v", err)
 	}
+	defer activeFile.Close()
 	if _, err := activeFile.WriteString(`{"id":"torn`); err != nil {
 		t.Fatalf("write torn tail: %v", err)
 	}
@@ -220,7 +221,7 @@ func TestIntegrationKillAndReopen_FR009(t *testing.T) {
 			t.Fatalf("read helper output: %v", err)
 		}
 	}
-	if err := command.Process.Signal(syscall.SIGKILL); err != nil {
+	if err := command.Process.Kill(); err != nil {
 		t.Fatalf("kill helper: %v", err)
 	}
 	command.Wait()
@@ -228,7 +229,7 @@ func TestIntegrationKillAndReopen_FR009(t *testing.T) {
 	defer reopenedDB.Close()
 	value, ok, err := reopenedDB.Get("killkey", dsess.GetOptions{})
 	if err != nil || !ok || string(value) != `"survived"` {
-		t.Fatalf("Get killkey after SIGKILL = %s, %v, %v", value, ok, err)
+		t.Fatalf("Get killkey after helper kill = %s, %v, %v", value, ok, err)
 	}
 }
 

@@ -279,17 +279,20 @@ func BenchmarkSealAndReopenDurable_FR034(b *testing.B) {
 		}
 		b.ResetTimer()
 		for index := 0; index < b.N; index++ {
-			reopenedDB, err := dsess.Open(storeDir, nil)
-			if err != nil {
-				b.Fatalf("reopen: %v", err)
-			}
-			b.StopTimer()
-			value, ok, err := reopenedDB.Get("item:000001", dsess.GetOptions{})
-			if err != nil || !ok || len(value) == 0 {
-				b.Fatalf("Get after reopen = %s, %v, %v", value, ok, err)
-			}
-			reopenedDB.Close()
-			b.StartTimer()
+			func() {
+				reopenedDB, err := dsess.Open(storeDir, nil)
+				if err != nil {
+					b.Fatalf("reopen: %v", err)
+				}
+				defer reopenedDB.Close()
+				b.StopTimer()
+				value, ok, err := reopenedDB.Get("item:000001", dsess.GetOptions{})
+				if err != nil || !ok || len(value) == 0 {
+					b.Fatalf("Get after reopen = %s, %v, %v", value, ok, err)
+				}
+				reopenedDB.Close()
+				b.StartTimer()
+			}()
 		}
 	})
 }

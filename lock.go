@@ -4,7 +4,6 @@ import (
 	"fmt"
 	"os"
 	"path/filepath"
-	"syscall"
 )
 
 func acquireWriterLock(dir string) (*os.File, error) {
@@ -13,7 +12,7 @@ func acquireWriterLock(dir string) (*os.File, error) {
 	if err != nil {
 		return nil, fmt.Errorf("%w: open writer lock file: %w", ErrStoreIO, err)
 	}
-	if err := syscall.Flock(int(lockFile.Fd()), syscall.LOCK_EX|syscall.LOCK_NB); err != nil {
+	if err := lockFileExclusive(lockFile); err != nil {
 		lockFile.Close()
 		return nil, fmt.Errorf("%w: acquire writer lock: %w", ErrStoreIO, err)
 	}

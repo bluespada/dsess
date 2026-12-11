@@ -183,6 +183,7 @@ func TestSealThenAppendSurvivesReopen_FR006(t *testing.T) {
 }
 
 func TestShouldRetrySealAfterRotationFailure_FR006_FR028(t *testing.T) {
+	skipReadonlyDirectorySealTestOnWindows(t)
 	storeDir := t.TempDir()
 	db := openDurableDBForTest(t, storeDir, nil)
 	if _, err := db.Set("alpha", json.RawMessage(`"one"`)); err != nil {
@@ -334,6 +335,7 @@ func TestOpenDetectsTamperedSealedLine_FR028(t *testing.T) {
 }
 
 func TestShouldReopenAfterFailedSealRotationWithoutRetry_FR006_FR028(t *testing.T) {
+	skipReadonlyDirectorySealTestOnWindows(t)
 	storeDir := t.TempDir()
 	db := openDurableDBForTest(t, storeDir, nil)
 	if _, err := db.Set("a", json.RawMessage(`"one"`)); err != nil {

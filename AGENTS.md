@@ -36,7 +36,7 @@ PRD 002 sets hard limits — standard library plus the two pinned dependencies i
 - Inline comments inside a function body are allowed only where the code is too complex for its names and structure to carry alone: a hash or Merkle input layout, lock and `fsync` ordering, a torn-tail recovery boundary, or a sequence contiguity invariant. Keep each inline comment to one short line naming the technical step or invariant it marks — what executes there, not why the design chose it — and delete it when the step is simplified or renamed.
 - If a function needs more than three inline comments, extract helpers with self-explanatory names rather than adding a comment block.
 - Before finishing any change, audit the diff for `//`: every comment line is an exported GoDoc comment, the single package comment, a required toolchain directive, or a qualifying inline complexity comment. Anything else is deleted or moved to a spec, task, decision, or commit message.
-- Library code lives in the root package `dsess`, split by responsibility as the tasks specify (`cell.go`, `db.go`, `append.go`, `segment.go`, `load.go`, `tree.go`, `kv.go`, `find.go`, `lock.go`, `contract.go`, `genesis.go`, `failure.go`, `fork.go`, `consume.go`). The minimal version has no subpackages, no storage interface, and no driver type.
+- Library code lives in the root package `dsess`, split by responsibility as the tasks specify (`cell.go`, `db.go`, `append.go`, `segment.go`, `load.go`, `tree.go`, `kv.go`, `find.go`, `lock.go` plus `platform_unix.go` and `platform_windows.go` for the writer lock and directory sync, `contract.go`, `genesis.go`, `failure.go`, `fork.go`, `consume.go`). The minimal version has no subpackages, no storage interface, and no driver type.
 - Format with `gofmt` and pass `go vet ./...`. No formatter or linter config exists yet; do not invent one inside an unrelated change.
 - Dependencies are limited to the allowed external modules in `specs/SPECS.md` (`lukechampine.com/blake3` and `github.com/google/uuid`, pinned when adopted); no other `require` directives, and adding one is a spec change first.
 - Persist exactly one JSON value per line, hash payload bytes exactly as stored and never re-encoded, and never rewrite a sealed segment or an acknowledged cell in place.
@@ -61,7 +61,7 @@ The specs are the source of truth, the task graph in `specs/tasks/T01-dsess-mini
 
 ## Security Policy
 
-The host process is trusted and the minimal version targets Linux only: the library defends against corruption, torn writes, and stale writers, not hostile in-process code, and it has no network surface.
+The host process is trusted and supported targets are Linux, macOS, the BSDs, and Windows through platform lock and directory-sync helpers: the library defends against corruption, torn writes, and stale writers, not hostile in-process code, and it has no network surface.
 
 - Never write a secret, token, key, or password into the codebase; every credential comes from the environment.
 - Never read or echo `.env`, `secrets/`, `*.pem`, or `*.key`, and never print a credential that was found.

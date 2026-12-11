@@ -9,6 +9,7 @@ import (
 )
 
 func TestShouldSealRetryAfterRotationFailure_FR006_FR028(t *testing.T) {
+	skipReadonlyDirectorySealTestOnWindows(t)
 	storeDir := t.TempDir()
 	db := openDurableDBForTest(t, storeDir, nil)
 	activeDir := filepath.Join(storeDir, "active")
