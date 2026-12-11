@@ -17,11 +17,12 @@ import (
 // Ref identifies a cell stored in a DB.
 type Ref string
 
-// Cell is one immutable entry in a DB tree. Payload holds the raw JSON bytes exactly as stored. Deps holds refs that must resolve to existing cells at append time. Consumes holds refs settled by this cell.
+// Cell is one immutable entry in a DB tree. Payload holds the raw JSON bytes exactly as stored. Deps holds refs that must resolve to existing cells at append time. Consumes holds refs settled by this cell. Seq holds the decimal position text in numeric mode with PrevHash and ContentHash empty. In hash mode Seq equals ContentHash and PrevHash links to the previous cell sequence, holding the zero hash for genesis.
 type Cell struct {
 	ID          string          `json:"id"`
 	ParentID    string          `json:"parentId"`
-	Seq         int64           `json:"seq"`
+	Seq         string          `json:"seq"`
+	PrevHash    string          `json:"prevHash,omitempty"`
 	Timestamp   time.Time       `json:"timestamp"`
 	Kind        string          `json:"kind"`
 	Payload     json.RawMessage `json:"payload"`
@@ -40,8 +41,9 @@ const (
 )
 
 const (
-	cellHashContext = "github.com/bluespada/dsess 2026-12-10 cell content hash v2"
-	genesisFormat   = 3
+	cellHashContext = "github.com/bluespada/dsess 2026-12-11 cell content hash v3"
+	genesisFormat   = 4
+	zeroSeqHash     = "0000000000000000000000000000000000000000000000000000000000000000"
 )
 
 type genesisPayload struct {
@@ -49,19 +51,20 @@ type genesisPayload struct {
 	SealCells       int              `json:"sealCells"`
 	SealBytes       int64            `json:"sealBytes"`
 	MaxPayloadBytes int64            `json:"maxPayloadBytes"`
+	DisableHash     bool             `json:"disableHash,omitempty"`
 	Contracts       []storedContract `json:"contracts,omitempty"`
 }
 
-// ComputeCellHash returns the 32-byte hex BLAKE3 derive-key digest over length-prefixed ID, ParentID, decimal Seq, RFC3339Nano Timestamp, Kind, counted Deps, counted Consumes, and raw Payload fields. ComputeCellHash returns an empty string for a nil cell.
+// ComputeCellHash returns the 32-byte hex BLAKE3 derive-key digest over length-prefixed PrevHash, ID, ParentID, RFC3339Nano Timestamp, Kind, counted Deps, counted Consumes, and raw Payload fields. ComputeCellHash returns an empty string for a nil cell. The digest excludes the Seq and ContentHash fields.
 func ComputeCellHash(cell *Cell) string {
 	if cell == nil {
 		return ""
 	}
 	hashInput := make([]byte, 0, 64+len(cell.Payload))
 	// hash input: 8-byte big-endian length prefix per field, 8-byte big-endian count before each ref list
+	hashInput = writeLengthPrefixedField(hashInput, []byte(cell.PrevHash))
 	hashInput = writeLengthPrefixedField(hashInput, []byte(cell.ID))
 	hashInput = writeLengthPrefixedField(hashInput, []byte(cell.ParentID))
-	hashInput = writeLengthPrefixedField(hashInput, []byte(strconv.FormatInt(cell.Seq, 10)))
 	hashInput = writeLengthPrefixedField(hashInput, []byte(cell.Timestamp.Format(time.RFC3339Nano)))
 	hashInput = writeLengthPrefixedField(hashInput, []byte(cell.Kind))
 	hashInput = writeRefCount(hashInput, len(cell.Deps))
@@ -76,6 +79,40 @@ func ComputeCellHash(cell *Cell) string {
 	var digest [32]byte
 	blake3.DeriveKey(digest[:], cellHashContext, hashInput)
 	return hex.EncodeToString(digest[:])
+}
+
+func assignCellSequence(cell *Cell, disableHash bool, position uint64, prevHash string) string {
+	if disableHash {
+		cell.Seq = strconv.FormatUint(position, 10)
+		cell.PrevHash = ""
+		cell.ContentHash = ""
+		return cell.Seq
+	}
+	cell.PrevHash = prevHash
+	cell.ContentHash = ComputeCellHash(cell)
+	cell.Seq = cell.ContentHash
+	return cell.Seq
+}
+
+func matchesNumericCellSeq(cell *Cell, position uint64) bool {
+	parsedSeq, err := strconv.ParseInt(cell.Seq, 10, 64)
+	return err == nil && parsedSeq >= 0 && uint64(parsedSeq) == position && strconv.FormatInt(parsedSeq, 10) == cell.Seq && cell.PrevHash == "" && cell.ContentHash == ""
+}
+
+func validateLoadedCellSequence(db *DB, cell *Cell, position uint64) error {
+	if db.disableHash {
+		if !matchesNumericCellSeq(cell, position) {
+			return fmt.Errorf("%w: cell %s seq %q breaks contiguity at %d", ErrCorruptStore, cell.ID, cell.Seq, position)
+		}
+		return nil
+	}
+	if cell.PrevHash != db.tipHash {
+		return fmt.Errorf("%w: cell %s prev-hash %q breaks chain at %d", ErrCorruptStore, cell.ID, cell.PrevHash, position)
+	}
+	if cell.Seq != cell.ContentHash || cell.ContentHash != ComputeCellHash(cell) {
+		return fmt.Errorf("%w: cell %s content hash mismatch", ErrCorruptStore, cell.ID)
+	}
+	return nil
 }
 
 func writeLengthPrefixedField(input []byte, field []byte) []byte {
@@ -117,23 +154,22 @@ func copyRefs(refs []Ref) []Ref {
 	return copiedRefs
 }
 
-func createGenesisCell(sealCells int, sealBytes int64, maxPayloadBytes int64, contracts []storedContract) (*Cell, error) {
+func createGenesisCell(sealCells int, sealBytes int64, maxPayloadBytes int64, contracts []storedContract, disableHash bool) (*Cell, error) {
 	cellID, err := generateCellID()
 	if err != nil {
 		return nil, err
 	}
-	payload, err := json.Marshal(genesisPayload{Format: genesisFormat, SealCells: sealCells, SealBytes: sealBytes, MaxPayloadBytes: maxPayloadBytes, Contracts: contracts})
+	payload, err := json.Marshal(genesisPayload{Format: genesisFormat, SealCells: sealCells, SealBytes: sealBytes, MaxPayloadBytes: maxPayloadBytes, DisableHash: disableHash, Contracts: contracts})
 	if err != nil {
 		return nil, fmt.Errorf("%w: marshal genesis payload: %w", ErrMarshalFailed, err)
 	}
 	genesisCell := &Cell{
 		ID:        cellID,
 		ParentID:  "",
-		Seq:       0,
 		Timestamp: time.Now().UTC(),
 		Kind:      genesisKind,
 		Payload:   payload,
 	}
-	genesisCell.ContentHash = ComputeCellHash(genesisCell)
+	assignCellSequence(genesisCell, disableHash, 0, zeroSeqHash)
 	return genesisCell, nil
 }

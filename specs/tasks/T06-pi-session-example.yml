@@ -1,0 +1,46 @@
+- name: Pi session import example
+  description: Add the pi-session example program importing pi JSONL entries into typed dsess contracts.
+  content: |
+    Satisfies: FR-001, FR-002, FR-003, FR-004, FR-005, FR-006
+
+    Owns examples/pi-session/main.go only. The program declares one
+    contract per documented pi entry type, imports entries in file
+    order through the public Append and Rewind API following pi
+    parent links, counts imported and skipped entries, closes and
+    reopens the temporary durable store, and prints the leaf-path
+    branch plus total counts through All. With no argument it imports
+    built-in synthetic entries; with one argument it reads that pi
+    session file instead. No real session content is bundled.
+  status: complete
+  dependsOn: []
+  goals:
+    - go run ./examples/pi-session exits zero and prints the synthetic branch with imported and skipped counts
+    - go run ./examples/pi-session on a hand-written pi-format file with a branch and an unknown type exits zero and counts the unknown entry skipped
+    - The example uses only public dsess API symbols and contains no data copied from a real session file
+    - go vet ./... and go test ./... pass
+  authored:
+    - bluespada
+  createdAt: 2026-12-11T12:04:41Z
+  updatedAt: 2026-12-11T12:06:05Z
+
+- name: Pi session example docs
+  description: List the pi-session example in the README and record the gate run in the audit.
+  content: |
+    Satisfies: FR-001, FR-002, NFR-001, NFR-002
+
+    Owns the README examples list entry and the AUDIT.md PRD 006
+    addendum. The README entry states the example imports a pi
+    session JSONL file, or runs a synthetic session with no argument,
+    and prints the reconstructed branch through All.
+  status: complete
+  dependsOn:
+    - Pi session import example
+  goals:
+    - README examples list includes pi-session with the synthetic default and file argument behavior
+    - Exported declaration count from go doc is at or under 40 and no source file exceeds 600 lines
+    - gofmt -l . reports nothing, go vet ./... passes, go test ./... passes
+    - AUDIT.md records the example gate results
+  authored:
+    - bluespada
+  createdAt: 2026-12-11T12:04:41Z
+  updatedAt: 2026-12-11T12:06:05Z

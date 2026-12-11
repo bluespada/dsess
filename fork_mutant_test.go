@@ -89,14 +89,14 @@ func TestShouldForkAtOlderRefWhenForkStartsNewLevel_FR010(t *testing.T) {
 	if forkPayloadValue.LevelID != strings.TrimSuffix(db.activeSegment, ".jsonl") {
 		t.Fatalf("fork levelId = %q, want trimmed active segment %q", forkPayloadValue.LevelID, db.activeSegment)
 	}
-	if forkPayloadValue.FromRef != string(firstRef) || forkPayloadValue.FromSeq != 1 {
-		t.Fatalf("fork source = %q/%d, want first ref seq 1", forkPayloadValue.FromRef, forkPayloadValue.FromSeq)
+	if forkPayloadValue.FromRef != string(firstRef) || forkPayloadValue.FromSeq != db.byID[string(firstRef)].Seq {
+		t.Fatalf("fork source = %q/%q, want first ref seq", forkPayloadValue.FromRef, forkPayloadValue.FromSeq)
 	}
 	if len(forkPayloadValue.Contracts) != 6 || forkPayloadValue.Contracts[1].Name != "fork" {
 		t.Fatalf("fork header contracts = %+v, want 6 builtin contracts with fork at index 1", forkPayloadValue.Contracts)
 	}
-	if forkCellLine.Seq != 3 {
-		t.Fatalf("fork cell seq = %d, want 3 after genesis and two sets", forkCellLine.Seq)
+	if db.posByID[forkCellLine.ID] != 3 {
+		t.Fatalf("fork cell position = %d, want 3 after genesis and two sets", db.posByID[forkCellLine.ID])
 	}
 	thirdRef, err := db.Set("gamma", json.RawMessage(`"three"`))
 	if err != nil {
@@ -106,8 +106,8 @@ func TestShouldForkAtOlderRefWhenForkStartsNewLevel_FR010(t *testing.T) {
 	if appendedCell == nil {
 		t.Fatalf("appended cell %s missing after fork", thirdRef)
 	}
-	if appendedCell.ParentID != string(firstRef) || appendedCell.Seq != 4 {
-		t.Fatalf("appended cell parent/seq = %q/%d, want source first ref and 4", appendedCell.ParentID, appendedCell.Seq)
+	if appendedCell.ParentID != string(firstRef) || db.posByID[appendedCell.ID] != 4 {
+		t.Fatalf("appended cell parent/position = %q/%d, want source first ref and 4", appendedCell.ParentID, db.posByID[appendedCell.ID])
 	}
 	_ = secondRef
 	if err := db.Close(); err != nil {
@@ -152,22 +152,22 @@ func TestShouldForkLeafWhenSelectionIsNil_FR011(t *testing.T) {
 	if err := json.Unmarshal(forkCell.Payload, &forkPayloadValue); err != nil {
 		t.Fatalf("unmarshal fork payload: %v", err)
 	}
-	if forkPayloadValue.FromRef != string(leafBeforeFork) || forkPayloadValue.FromSeq != 1 {
-		t.Fatalf("ForkLeaf source = %q/%d, want leaf ref seq 1", forkPayloadValue.FromRef, forkPayloadValue.FromSeq)
+	if forkPayloadValue.FromRef != string(leafBeforeFork) || forkPayloadValue.FromSeq != db.byID[string(leafBeforeFork)].Seq {
+		t.Fatalf("ForkLeaf source = %q/%q, want leaf ref seq", forkPayloadValue.FromRef, forkPayloadValue.FromSeq)
 	}
 	assertVersion7SegmentNameForTest(t, forkPayloadValue.LevelID+".jsonl")
 	if len(forkPayloadValue.Contracts) != 6 {
 		t.Fatalf("ForkLeaf header contract count = %d, want 6 builtin contracts", len(forkPayloadValue.Contracts))
 	}
-	if forkCell.Seq != 2 || db.nextSeq != 3 {
-		t.Fatalf("fork cell seq/nextSeq = %d/%d, want 2/3", forkCell.Seq, db.nextSeq)
+	if db.posByID[forkCell.ID] != 2 || db.nextSeq != 3 {
+		t.Fatalf("fork cell position/nextSeq = %d/%d, want 2/3", db.posByID[forkCell.ID], db.nextSeq)
 	}
 	nextRef, err := db.Set("beta", json.RawMessage(`"two"`))
 	if err != nil {
 		t.Fatalf("Set beta after ForkLeaf: %v", err)
 	}
 	appendedCell := db.byID[string(nextRef)]
-	if appendedCell == nil || appendedCell.ParentID != string(leafBeforeFork) || appendedCell.Seq != 3 {
+	if appendedCell == nil || appendedCell.ParentID != string(leafBeforeFork) || db.posByID[appendedCell.ID] != 3 {
 		t.Fatalf("appended cell after ForkLeaf = %+v, want parent leaf ref and seq 3", appendedCell)
 	}
 }
@@ -218,7 +218,7 @@ func TestShouldRecordReplacementContractsWhenForkSuppliesThem_FR010(t *testing.T
 		t.Fatalf("Append new fork.gamma after replacement fork: %v", err)
 	}
 	gammaCell := db.byID[string(gammaRef)]
-	if gammaCell == nil || gammaCell.ParentID != string(betaRef) || gammaCell.Seq != 4 {
+	if gammaCell == nil || gammaCell.ParentID != string(betaRef) || db.posByID[gammaCell.ID] != 4 {
 		t.Fatalf("gamma cell = %+v, want parent beta cell and seq 4", gammaCell)
 	}
 	newAlphaRef, err := db.Append("fork.alpha", json.RawMessage(`{"text":"a2"}`))
@@ -324,7 +324,7 @@ func TestShouldApplySnapshotContractsWhenForkingAtOlderRefAfterReplacementFork_F
 		t.Fatalf("Append fork.gamma after replacement fork: %v", err)
 	}
 	gammaCell := db.byID[string(gammaRef)]
-	if gammaCell == nil || gammaCell.ParentID != string(betaRef) || gammaCell.Seq != 4 {
+	if gammaCell == nil || gammaCell.ParentID != string(betaRef) || db.posByID[gammaCell.ID] != 4 {
 		t.Fatalf("gamma cell = %+v, want parent beta cell and seq 4", gammaCell)
 	}
 	if err := db.Fork(alphaRef, nil); err != nil {
@@ -334,15 +334,15 @@ func TestShouldApplySnapshotContractsWhenForkingAtOlderRefAfterReplacementFork_F
 		t.Fatalf("leaf after snapshot fork = %q, want alpha source %q", db.leaf, string(alphaRef))
 	}
 	forkCell := db.byID[db.order[len(db.order)-1]]
-	if forkCell == nil || forkCell.Kind != "fork" || forkCell.Seq != 5 {
-		t.Fatalf("snapshot fork cell = %+v, want fork cell at seq 5", forkCell)
+	if forkCell == nil || forkCell.Kind != "fork" || db.posByID[forkCell.ID] != 5 {
+		t.Fatalf("snapshot fork cell = %+v, want fork cell at position 5", forkCell)
 	}
 	var forkPayloadValue forkPayload
 	if err := json.Unmarshal(forkCell.Payload, &forkPayloadValue); err != nil {
 		t.Fatalf("unmarshal snapshot fork payload: %v", err)
 	}
-	if forkPayloadValue.FromRef != string(alphaRef) || forkPayloadValue.FromSeq != 1 {
-		t.Fatalf("snapshot fork source = %q/%d, want alpha ref seq 1", forkPayloadValue.FromRef, forkPayloadValue.FromSeq)
+	if forkPayloadValue.FromRef != string(alphaRef) || forkPayloadValue.FromSeq != db.byID[string(alphaRef)].Seq {
+		t.Fatalf("snapshot fork source = %q/%q, want alpha ref seq", forkPayloadValue.FromRef, forkPayloadValue.FromSeq)
 	}
 	if len(forkPayloadValue.Contracts) != 8 {
 		t.Fatalf("snapshot header contract count = %d, want 8 genesis-era contracts", len(forkPayloadValue.Contracts))
@@ -362,8 +362,8 @@ func TestShouldApplySnapshotContractsWhenForkingAtOlderRefAfterReplacementFork_F
 		t.Fatalf("Append snapshot fork.beta after snapshot fork: %v", err)
 	}
 	newBetaCell := db.byID[string(newBetaRef)]
-	if newBetaCell == nil || newBetaCell.ParentID != string(alphaRef) || newBetaCell.Seq != 6 {
-		t.Fatalf("new beta cell = %+v, want parent alpha source and seq 6", newBetaCell)
+	if newBetaCell == nil || newBetaCell.ParentID != string(alphaRef) || db.posByID[newBetaCell.ID] != 6 {
+		t.Fatalf("new beta cell = %+v, want parent alpha source and position 6", newBetaCell)
 	}
 	if err := db.Close(); err != nil {
 		t.Fatalf("Close after snapshot fork: %v", err)
@@ -510,7 +510,7 @@ func TestShouldReopenWithManifestForkContractsWhenForkCellIsMissing_FR003_FR010(
 		Segment:   db.activeSegment,
 		LevelID:   levelID,
 		FromRef:   string(alphaRef),
-		FromSeq:   1,
+		FromSeq:   db.byID[string(alphaRef)].Seq,
 		Contracts: replacementSet.stored,
 	}
 	if err := appendManifestEdit(db, forkEdit); err != nil {
@@ -537,8 +537,8 @@ func TestShouldReopenWithManifestForkContractsWhenForkCellIsMissing_FR003_FR010(
 		t.Fatalf("Append fork.gamma after crash-window reopen: %v", err)
 	}
 	gammaCell := reopenedDB.byID[string(gammaRef)]
-	if gammaCell == nil || gammaCell.ParentID != string(alphaRef) || gammaCell.Seq != 3 {
-		t.Fatalf("gamma cell after crash-window reopen = %+v, want parent alpha source and seq 3", gammaCell)
+	if gammaCell == nil || gammaCell.ParentID != string(alphaRef) || reopenedDB.posByID[gammaCell.ID] != 3 {
+		t.Fatalf("gamma cell after crash-window reopen = %+v, want parent alpha source and position 3", gammaCell)
 	}
 	removedBetaRef, err := reopenedDB.Append("fork.beta", json.RawMessage(`{"text":"b2"}`))
 	if err == nil {

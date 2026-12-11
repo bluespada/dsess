@@ -67,7 +67,7 @@ func TestKVSetRejectsInvalidValue_FR017(t *testing.T) {
 	}
 }
 
-func TestIterPrefixSeqOrder_FR025(t *testing.T) {
+func TestAllPrefixLeafPathOrder_FR002_FR004(t *testing.T) {
 	db, err := OpenMemory(nil)
 	if err != nil {
 		t.Fatalf("OpenMemory: %v", err)
@@ -85,16 +85,16 @@ func TestIterPrefixSeqOrder_FR025(t *testing.T) {
 	if _, err := db.Delete("todo:1"); err != nil {
 		t.Fatalf("Delete todo:1: %v", err)
 	}
-	cells, err := db.Iter(IterOptions{Prefix: "todo:"})
+	cells, err := db.All(AllOptions{Prefix: "todo:", LeafPathOnly: true})
 	if err != nil {
-		t.Fatalf("Iter: %v", err)
+		t.Fatalf("All: %v", err)
 	}
 	if len(cells) != 3 {
-		t.Fatalf("Iter count = %d, want 3", len(cells))
+		t.Fatalf("All count = %d, want 3", len(cells))
 	}
 	for index := 1; index < len(cells); index++ {
-		if cells[index].Seq <= cells[index-1].Seq {
-			t.Fatalf("Iter seq order broken at %d: %d after %d", index, cells[index].Seq, cells[index-1].Seq)
+		if db.posByID[cells[index].ID] <= db.posByID[cells[index-1].ID] {
+			t.Fatalf("All position order broken at %d: %d after %d", index, db.posByID[cells[index].ID], db.posByID[cells[index-1].ID])
 		}
 	}
 	if cells[2].Kind != kvDeleteKind {
@@ -102,7 +102,7 @@ func TestIterPrefixSeqOrder_FR025(t *testing.T) {
 	}
 }
 
-func TestShouldIterLeafPathOnlyAfterRewind_FR025_FR020(t *testing.T) {
+func TestShouldAllLeafPathOnlyAfterRewind_FR002_FR020(t *testing.T) {
 	db, err := OpenMemory(nil)
 	if err != nil {
 		t.Fatalf("OpenMemory: %v", err)
@@ -121,22 +121,22 @@ func TestShouldIterLeafPathOnlyAfterRewind_FR025_FR020(t *testing.T) {
 	if _, err := db.Set("k", json.RawMessage(`"three"`)); err != nil {
 		t.Fatalf("Set three: %v", err)
 	}
-	cells, err := db.Iter(IterOptions{Prefix: "k"})
+	cells, err := db.All(AllOptions{Prefix: "k", LeafPathOnly: true})
 	if err != nil {
-		t.Fatalf("Iter: %v", err)
+		t.Fatalf("All: %v", err)
 	}
 	if len(cells) != 2 {
-		t.Fatalf("Iter count = %d, want 2 leaf-path cells", len(cells))
+		t.Fatalf("All count = %d, want 2 leaf-path cells", len(cells))
 	}
 	if string(cells[0].Payload) != `{"key":"k","value":"one"}` {
-		t.Fatalf("first iterated payload = %s, want one", cells[0].Payload)
+		t.Fatalf("first returned payload = %s, want one", cells[0].Payload)
 	}
 	if string(cells[1].Payload) != `{"key":"k","value":"three"}` {
-		t.Fatalf("second iterated payload = %s, want three", cells[1].Payload)
+		t.Fatalf("second returned payload = %s, want three", cells[1].Payload)
 	}
 }
 
-func TestShouldIterConcurrentlyAfterReopenWithoutDataRace_FR025(t *testing.T) {
+func TestShouldAllConcurrentlyAfterReopenWithoutDataRace_FR002(t *testing.T) {
 	storeDir := t.TempDir()
 	db := openDurableDBForTest(t, storeDir, nil)
 	baseRef, err := db.Set("k", json.RawMessage(`"one"`))
@@ -163,13 +163,13 @@ func TestShouldIterConcurrentlyAfterReopenWithoutDataRace_FR025(t *testing.T) {
 		go func() {
 			defer waitGroup.Done()
 			for iteration := 0; iteration < 25; iteration++ {
-				cells, iterErr := reopenedDB.Iter(IterOptions{Prefix: "k"})
-				if iterErr != nil {
-					t.Errorf("Iter: %v", iterErr)
+				cells, allErr := reopenedDB.All(AllOptions{Prefix: "k", LeafPathOnly: true})
+				if allErr != nil {
+					t.Errorf("All: %v", allErr)
 					return
 				}
 				if len(cells) != 2 {
-					t.Errorf("Iter count = %d, want 2", len(cells))
+					t.Errorf("All count = %d, want 2", len(cells))
 					return
 				}
 			}

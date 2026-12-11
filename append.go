@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"fmt"
 	"io"
+	"math"
 	"time"
 )
 
@@ -81,6 +82,7 @@ func buildCandidateCells(db *DB, inputs []CellInput) ([]*Cell, error) {
 	candidateCells := make([]*Cell, 0, len(inputs))
 	stagedIDs := make(map[string]bool, len(inputs))
 	parentID := db.leaf
+	prevHash := db.tipHash
 	for index, input := range inputs {
 		cellID, err := generateUniqueCellID(db, stagedIDs)
 		if err != nil {
@@ -93,14 +95,13 @@ func buildCandidateCells(db *DB, inputs []CellInput) ([]*Cell, error) {
 		candidateCell := &Cell{
 			ID:        cellID,
 			ParentID:  parentID,
-			Seq:       db.nextSeq + int64(index),
 			Timestamp: time.Now().UTC(),
 			Kind:      input.Kind,
 			Payload:   payload,
 			Deps:      copyRefs(input.Deps),
 			Consumes:  copyRefs(input.Consumes),
 		}
-		candidateCell.ContentHash = ComputeCellHash(candidateCell)
+		prevHash = assignCellSequence(candidateCell, db.disableHash, db.nextSeq+uint64(index), prevHash)
 		candidateCells = append(candidateCells, candidateCell)
 		stagedIDs[cellID] = true
 		parentID = cellID
@@ -127,8 +128,9 @@ func commitAndIndexCells(db *DB, candidateCells []*Cell) ([]Ref, bool, error) {
 		return nil, false, err
 	}
 	refs := make([]Ref, 0, len(candidateCells))
-	for _, candidateCell := range candidateCells {
-		indexCellAndAdvanceLeaf(db, candidateCell)
+	startPosition := db.nextSeq
+	for index, candidateCell := range candidateCells {
+		indexCellAndAdvanceLeaf(db, candidateCell, startPosition+uint64(index))
 		applyKVCellToView(db, candidateCell)
 		refs = append(refs, Ref(candidateCell.ID))
 	}
@@ -192,7 +194,7 @@ func rollbackActiveSegment(db *DB, startOffset int64) {
 
 func sealActiveSegmentIfNeeded(db *DB) error {
 	activeCells := db.nextSeq - db.activeStartSeq
-	if activeCells < int64(db.sealCells) && db.activeBytes < db.sealBytes {
+	if activeCells < uint64(db.sealCells) && db.activeBytes < db.sealBytes {
 		return nil
 	}
 	return sealActiveSegmentLocked(db)
@@ -215,6 +217,11 @@ func generateUniqueCellID(db *DB, stagedIDs map[string]bool) (string, error) {
 }
 
 func validateCandidateBatch(db *DB, candidateCells []*Cell) error {
+	if db.disableHash {
+		if len(candidateCells) > 0 && db.nextSeq+uint64(len(candidateCells)-1) > uint64(math.MaxInt64) {
+			return fmt.Errorf("%w: numeric sequence exhausted at position %d", ErrInvalidInput, db.nextSeq)
+		}
+	}
 	stagedConsumes := make(map[string]bool)
 	stagedDeps := make(map[string]bool)
 	stagedIDs := make(map[string]bool, len(candidateCells))
@@ -268,12 +275,23 @@ func lookupCellInCandidateBatch(db *DB, cellID string, stagedIDs map[string]bool
 	return exists
 }
 
-func indexCellAndAdvanceLeaf(db *DB, cell *Cell) {
+func indexCellAndAdvanceLeaf(db *DB, cell *Cell, position uint64) {
+	if db.byID == nil {
+		db.byID = make(map[string]*Cell)
+	}
+	if db.posByID == nil {
+		db.posByID = make(map[string]uint64)
+	}
+	if db.consumed == nil {
+		db.consumed = make(map[string]bool)
+	}
 	db.byID[cell.ID] = cell
+	db.posByID[cell.ID] = position
+	db.tipHash = cell.Seq
 	db.order = append(db.order, cell.ID)
 	for _, consumedRef := range cell.Consumes {
 		db.consumed[string(consumedRef)] = true
 	}
 	db.leaf = cell.ID
-	db.nextSeq = cell.Seq + 1
+	db.nextSeq = position + 1
 }

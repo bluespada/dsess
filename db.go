@@ -5,11 +5,12 @@ import (
 	"os"
 )
 
-// Options carries the per-DB seal limits, payload limit, and declared kind contracts. A nil Options value and each zero limit field resolve to the defaults at open. Negative limit field values and invalid contracts cause open to return an error.
+// Options carries the per-DB seal limits, payload limit, declared kind contracts, and sequence mode. A nil Options value and each zero limit field resolve to the defaults at open. Negative limit field values and invalid contracts cause open to return an error. DisableHash false selects the BLAKE3 hash-chain sequence with the zero-hash genesis anchor and segment Merkle roots. DisableHash true selects the numeric decimal sequence from genesis position 0 with no cell or segment hashing and no tamper detection by hash.
 type Options struct {
 	SealCells       int
 	SealBytes       int64
 	MaxPayloadBytes int64
+	DisableHash     bool
 	Contracts       []Contract
 }
 
@@ -20,10 +21,13 @@ type DB struct {
 	sealCells       int
 	sealBytes       int64
 	maxPayloadBytes int64
+	disableHash     bool
+	tipHash         string
 	byID            map[string]*Cell
+	posByID         map[string]uint64
 	order           []string
 	leaf            string
-	nextSeq         int64
+	nextSeq         uint64
 	contracts       map[string]runtimeContract
 	storedContracts []storedContract
 	forkHistory     []forkHistoryRecord
@@ -33,7 +37,7 @@ type DB struct {
 	lockFile       *os.File
 	activeFile     *os.File
 	activeSegment  string
-	activeStartSeq int64
+	activeStartSeq uint64
 	activeBytes    int64
 	prevSeal       string
 	sealErr        error
@@ -54,7 +58,7 @@ const (
 	defaultMaxPayloadBytes int64 = 16 * 1024 * 1024
 )
 
-// Open returns a DB for dir with durable enabled and seal and payload limits resolved from opts. Open canonicalizes the contracts declared in opts before constructing the DB. Open creates the store directory when absent, holds the writer lock until Close, and returns an error for an empty dir, invalid contracts, a payload limit differing from the genesis recorded limit, or a second writable open.
+// Open returns a DB for dir with durable enabled and seal and payload limits resolved from opts. Open canonicalizes the contracts declared in opts before constructing the DB. Open creates the store directory when absent, holds the writer lock until Close, and returns an error for an empty dir, invalid contracts, a payload limit differing from the genesis recorded limit, a hash mode differing from the genesis recorded mode, or a second writable open.
 func Open(dir string, opts *Options) (*DB, error) {
 	if dir == "" {
 		return nil, fmt.Errorf("%w: dir must not be empty", ErrInvalidInput)
@@ -67,7 +71,7 @@ func Open(dir string, opts *Options) (*DB, error) {
 	if err != nil {
 		return nil, err
 	}
-	db := createEmptyDB(true, dir, sealCells, sealBytes, maxPayloadBytes, contractSet)
+	db := createEmptyDB(true, dir, sealCells, sealBytes, maxPayloadBytes, extractHashDisabled(opts), contractSet)
 	if err := initializeDurableDB(db); err != nil {
 		db.releaseStoreFiles()
 		return nil, err
@@ -85,12 +89,12 @@ func OpenMemory(opts *Options) (*DB, error) {
 	if err != nil {
 		return nil, err
 	}
-	db := createEmptyDB(false, "", sealCells, sealBytes, maxPayloadBytes, contractSet)
-	genesisCell, err := createGenesisCell(sealCells, sealBytes, maxPayloadBytes, contractSet.stored)
+	db := createEmptyDB(false, "", sealCells, sealBytes, maxPayloadBytes, extractHashDisabled(opts), contractSet)
+	genesisCell, err := createGenesisCell(sealCells, sealBytes, maxPayloadBytes, contractSet.stored, db.disableHash)
 	if err != nil {
 		return nil, err
 	}
-	indexCellAndAdvanceLeaf(db, genesisCell)
+	indexCellAndAdvanceLeaf(db, genesisCell, 0)
 	return db, nil
 }
 
@@ -109,10 +113,16 @@ func (db *DB) Close() error {
 	return nil
 }
 
-func createEmptyDB(durable bool, dir string, sealCells int, sealBytes int64, maxPayloadBytes int64, contractSet canonicalContractSet) *DB {
+func createEmptyDB(durable bool, dir string, sealCells int, sealBytes int64, maxPayloadBytes int64, disableHash bool, contractSet canonicalContractSet) *DB {
 	runtimeContracts := contractSet.runtime
 	if runtimeContracts == nil {
 		runtimeContracts = make(map[string]runtimeContract)
+	}
+	tipHash := ""
+	prevSeal := ""
+	if !disableHash {
+		tipHash = zeroSeqHash
+		prevSeal = zeroSeqHash
 	}
 	db := &DB{
 		durable:         durable,
@@ -120,7 +130,10 @@ func createEmptyDB(durable bool, dir string, sealCells int, sealBytes int64, max
 		sealCells:       sealCells,
 		sealBytes:       sealBytes,
 		maxPayloadBytes: maxPayloadBytes,
+		disableHash:     disableHash,
+		tipHash:         tipHash,
 		byID:            make(map[string]*Cell),
+		posByID:         make(map[string]uint64),
 		contracts:       runtimeContracts,
 		storedContracts: contractSet.stored,
 		forkHistory:     []forkHistoryRecord{{seq: 0, contracts: copyStoredContracts(contractSet.stored)}},
@@ -128,6 +141,7 @@ func createEmptyDB(durable bool, dir string, sealCells int, sealBytes int64, max
 		kvView:          make(map[string]kvViewEntry),
 		kvCache:         make(map[*Cell]kvParsedCell),
 		sealedSegments:  make(map[string]bool),
+		prevSeal:        prevSeal,
 		seenIDs:         make(map[string]bool),
 	}
 	return db
@@ -138,6 +152,13 @@ func extractDeclaredContracts(opts *Options) []Contract {
 		return nil
 	}
 	return opts.Contracts
+}
+
+func extractHashDisabled(opts *Options) bool {
+	if opts == nil {
+		return false
+	}
+	return opts.DisableHash
 }
 
 func (db *DB) releaseStoreFiles() {

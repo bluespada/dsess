@@ -11,12 +11,12 @@ import (
 type forkPayload struct {
 	LevelID   string           `json:"levelId"`
 	FromRef   string           `json:"fromRef"`
-	FromSeq   int64            `json:"fromSeq"`
+	FromSeq   string           `json:"fromSeq"`
 	Contracts []storedContract `json:"contracts"`
 }
 
 type forkHistoryRecord struct {
-	seq       int64
+	seq       uint64
 	contracts []storedContract
 }
 
@@ -97,11 +97,11 @@ func executeFork(db *DB, targetCell *Cell, declaredContracts []Contract) error {
 		return appendErr
 	}
 	forkCell := db.byID[string(refs[0])]
-	applyForkContractSelection(db, targetCell, selection, forkCell.Seq)
+	applyForkContractSelection(db, targetCell, selection, db.posByID[forkCell.ID])
 	return appendErr
 }
 
-func applyForkContractSelection(db *DB, targetCell *Cell, selection forkContractSelection, forkSeq int64) {
+func applyForkContractSelection(db *DB, targetCell *Cell, selection forkContractSelection, forkSeq uint64) {
 	db.leaf = targetCell.ID
 	db.contracts = selection.runtime
 	db.storedContracts = copyStoredContracts(selection.stored)
@@ -109,7 +109,7 @@ func applyForkContractSelection(db *DB, targetCell *Cell, selection forkContract
 	rebuildKVView(db)
 }
 
-func applyLatestForkEditLeaf(db *DB, latestForkEdit *manifestEdit, latestForkEditSeq int64) {
+func applyLatestForkEditLeaf(db *DB, latestForkEdit *manifestEdit, latestForkEditSeq uint64) {
 	if latestForkEdit == nil || len(latestForkEdit.Contracts) == 0 {
 		return
 	}
@@ -132,7 +132,7 @@ func applyLatestForkEditLeaf(db *DB, latestForkEdit *manifestEdit, latestForkEdi
 }
 
 func resolveForkContractSelection(db *DB, targetCell *Cell, declaredContracts []Contract) (forkContractSelection, error) {
-	snapshotContracts := db.contractsEffectiveAtSeq(targetCell.Seq)
+	snapshotContracts := db.contractsEffectiveAtSeq(db.posByID[targetCell.ID])
 	if len(declaredContracts) == 0 {
 		runtimeContracts := make(map[string]runtimeContract, len(snapshotContracts))
 		for _, snapshotEntry := range snapshotContracts {
@@ -188,7 +188,7 @@ func resolveForkLevelID(db *DB) (string, error) {
 	return strings.TrimSuffix(db.activeSegment, ".jsonl"), nil
 }
 
-func (db *DB) contractsEffectiveAtSeq(seq int64) []storedContract {
+func (db *DB) contractsEffectiveAtSeq(seq uint64) []storedContract {
 	effectiveContracts := db.storedContracts
 	for _, record := range db.forkHistory {
 		if record.seq <= seq {
@@ -198,7 +198,7 @@ func (db *DB) contractsEffectiveAtSeq(seq int64) []storedContract {
 	return copyStoredContracts(effectiveContracts)
 }
 
-func (db *DB) recordForkContractSet(seq int64, contracts []storedContract) {
+func (db *DB) recordForkContractSet(seq uint64, contracts []storedContract) {
 	for index := range db.forkHistory {
 		if db.forkHistory[index].seq == seq {
 			db.forkHistory[index].contracts = copyStoredContracts(contracts)

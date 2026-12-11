@@ -1,0 +1,54 @@
+- name: Merge Iter into All read
+  description: Replace the leaf-path key-value Iter read with the general All records read and migrate every caller.
+  content: |
+    Satisfies: FR-001, FR-002, FR-003, FR-004, FR-005
+
+    Owns the AllOptions type and All method in kv.go, replacing
+    IterOptions and Iter. Default scope is every indexed cell in
+    append order across branches and levels; the leaf-path option
+    restricts to current leaf ancestors; the consumed option includes
+    dead cells against the default exclusion; a non-empty prefix
+    restricts to parseable key-value cells with matching keys. Owns
+    caller migration in kv_test.go, kv_mutant_test.go (malformed
+    prefix skip), db_mutant_test.go (closed DB), and the renamed
+    all-records benchmark in benchmarks/bench_test.go, preserving the
+    10,000-cell count expectation under leaf-path plus prefix options.
+  status: complete
+  dependsOn: []
+  goals:
+    - All with no options returns every indexed record in append order across a fork, including off-path branch records
+    - All leaf-path option returns only leaf ancestors after fork and after rewind
+    - All excludes a consumed cell by default and includes it with the option, in both scopes
+    - All prefix option matches key-value cells across branches; malformed key-value payloads are skipped in prefix mode
+    - All on a closed DB matches ErrDBClosed and no Iter symbol remains exported
+    - go test ./... passes
+  authored:
+    - bluespada
+  createdAt: 2026-12-11T11:54:02Z
+  updatedAt: 2026-12-11T11:55:42Z
+
+- name: All read docs and audit
+  description: Document the All read and re-verify release gates after the merge.
+  content: |
+    Satisfies: FR-001, FR-005, NFR-001, NFR-002, NFR-003
+
+    Owns README.md feature and limits updates, the AUDIT.md PRD 005
+    addendum, and the glossary read entry in specs/SPECS.md. The
+    README states that All replaces Iter, returns every indexed
+    record across branches and levels by default, and names the
+    leaf-path, consumed, and prefix options. The audit re-records
+    the unchanged 40-declaration count, file sizes, and a bounded
+    benchmark run.
+  status: complete
+  dependsOn:
+    - Merge Iter into All read
+  goals:
+    - README All section matches implemented scope and option defaults
+    - go doc renders All and AllOptions with per-option meaning and no Iter declaration
+    - Exported declaration count from go doc is at or under 40 and no source file exceeds 600 lines
+    - gofmt -l . reports nothing, go vet ./... passes, go test ./... passes
+    - AUDIT.md records module, export, size, and benchmark gate results
+  authored:
+    - bluespada
+  createdAt: 2026-12-11T11:54:02Z
+  updatedAt: 2026-12-11T11:55:42Z

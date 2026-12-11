@@ -56,8 +56,8 @@ func TestShouldReopenStoreWhenContractsMatch_FR003(t *testing.T) {
 	}})
 	defer reopenedDB.Close()
 	genesisCell := reopenedDB.byID[reopenedDB.leaf]
-	if genesisCell == nil || genesisCell.Seq != 0 || genesisCell.Kind != genesisKind {
-		t.Fatalf("leaf after matching reopen = %+v, want genesis cell at seq 0", genesisCell)
+	if genesisCell == nil || reopenedDB.posByID[genesisCell.ID] != 0 || genesisCell.Kind != genesisKind {
+		t.Fatalf("leaf after matching reopen = %+v, want genesis cell at position 0", genesisCell)
 	}
 }
 
@@ -220,7 +220,7 @@ func TestShouldMatchGenesisMismatchWhenGenesisFormatIsLegacy_FR008(t *testing.T)
 	legacyCell := &Cell{
 		ID:        "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb",
 		ParentID:  "",
-		Seq:       0,
+		Seq:       "0",
 		Timestamp: time.Date(2026, 12, 10, 0, 0, 0, 0, time.UTC),
 		Kind:      genesisKind,
 		Payload:   legacyPayload,
@@ -322,5 +322,19 @@ func TestShouldFailValidationWhenCurrentMissingButSealedSegmentsExist_FR004(t *t
 	wantError := "CURRENT is missing but sealed segments exist in " + storeDir
 	if err == nil || !errors.Is(err, ErrCorruptStore) || !strings.Contains(err.Error(), wantError) {
 		t.Fatalf("ValidateGenesisContracts error = %v, want ErrCorruptStore with %q", err, wantError)
+	}
+}
+
+func TestShouldRejectValidationWhenOrphanSegmentFilesExistWithoutCurrentOrManifest_FR004(t *testing.T) {
+	storeDir := t.TempDir()
+	if err := os.MkdirAll(filepath.Join(storeDir, "segments"), 0o755); err != nil {
+		t.Fatalf("mkdir segments: %v", err)
+	}
+	if err := os.WriteFile(filepath.Join(storeDir, "segments", "orphan.jsonl"), []byte("{}\n"), 0o600); err != nil {
+		t.Fatalf("write orphan segment: %v", err)
+	}
+	err := ValidateGenesisContracts(storeDir, nil)
+	if !errors.Is(err, ErrCorruptStore) {
+		t.Fatalf("ValidateGenesisContracts orphan segments error = %v, want ErrCorruptStore", err)
 	}
 }

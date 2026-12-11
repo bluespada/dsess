@@ -5,11 +5,30 @@ import (
 	"testing"
 )
 
-func TestShouldMatchLeafDigestWhenLineMatchesPinnedVector_FR007(t *testing.T) {
-	leafDigest := hashSealedCellLine([]byte("{\"id\":\"leaf-cell\",\"seq\":0}\n"))
-	const leafLiteral = "cbaec60099c0209608545ebcd4a48f3a765a943cc1abf1af64fd630c1adfc116"
-	if gotDigest := hex.EncodeToString(leafDigest[:]); gotDigest != leafLiteral {
-		t.Fatalf("leaf digest = %q, want pinned %q", gotDigest, leafLiteral)
+func TestShouldMatchGoldenMerkleRootWhenLeafDigestsMatchFixedVector_FR011(t *testing.T) {
+	zeroLeaf, err := decodeCellHashDigest("0000000000000000000000000000000000000000000000000000000000000000")
+	if err != nil {
+		t.Fatalf("decode zero leaf: %v", err)
+	}
+	aaLeafBytes := make([]byte, 32)
+	for index := range aaLeafBytes {
+		aaLeafBytes[index] = 0xaa
+	}
+	aaLeaf, err := decodeCellHashDigest(hex.EncodeToString(aaLeafBytes))
+	if err != nil {
+		t.Fatalf("decode aa leaf: %v", err)
+	}
+	bbLeafBytes := make([]byte, 32)
+	for index := range bbLeafBytes {
+		bbLeafBytes[index] = 0xbb
+	}
+	bbLeaf, err := decodeCellHashDigest(hex.EncodeToString(bbLeafBytes))
+	if err != nil {
+		t.Fatalf("decode bb leaf: %v", err)
+	}
+	const rootLiteral = "8e10df539ad0facaea9b5b41ebc8c83fa14f9e0b182ce91f9d956aea57e28502"
+	if gotRoot := combineLeafDigests([][32]byte{zeroLeaf, aaLeaf, bbLeaf}); gotRoot != rootLiteral {
+		t.Fatalf("golden merkle root = %q, want pinned %q", gotRoot, rootLiteral)
 	}
 }
 

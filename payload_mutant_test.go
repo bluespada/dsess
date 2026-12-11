@@ -257,7 +257,7 @@ func TestShouldAcceptNullValueWhenSettingKey_FR006(t *testing.T) {
 func TestShouldFailOpenWhenCommittedActiveCellViolatesContract_FR006(t *testing.T) {
 	storeDir := buildHandmadeStoreForLoadTest(t)
 	genesisCell := buildGenesisForLoadTest(t)
-	violatingCell := buildStagedCellForTest(t, Ref(genesisCell.ID), 1, `{"key":"alpha"}`)
+	violatingCell := buildStagedCellForTest(t, genesisCell, `{"key":"alpha"}`)
 	activeContent := joinLinesForTest(t, genesisCell, violatingCell)
 	if err := os.WriteFile(buildFreshActiveSegmentPathForTest(t, storeDir), activeContent, 0o600); err != nil {
 		t.Fatalf("write active segment: %v", err)
@@ -277,9 +277,9 @@ func TestShouldFailOpenWhenCommittedActiveCellViolatesContract_FR006(t *testing.
 func TestShouldFailOpenWhenCommittedCellKindHasNoContract_FR006(t *testing.T) {
 	storeDir := buildHandmadeStoreForLoadTest(t)
 	genesisCell := buildGenesisForLoadTest(t)
-	ghostCell := buildStagedCellForTest(t, Ref(genesisCell.ID), 1, `{"key":"alpha","value":1}`)
+	ghostCell := buildStagedCellForTest(t, genesisCell, `{"key":"alpha","value":1}`)
 	ghostCell.Kind = "ghost.kind"
-	ghostCell.ContentHash = ComputeCellHash(ghostCell)
+	reassignStagedCellHashForTest(ghostCell)
 	activeContent := joinLinesForTest(t, genesisCell, ghostCell)
 	if err := os.WriteFile(buildFreshActiveSegmentPathForTest(t, storeDir), activeContent, 0o600); err != nil {
 		t.Fatalf("write active segment: %v", err)
@@ -300,13 +300,13 @@ func TestShouldFailOpenWhenSealedCellViolatesContract_FR006(t *testing.T) {
 	storeDir := t.TempDir()
 	db := openDurableDBForTest(t, storeDir, nil)
 	genesisID := db.leaf
-	violatingCell := buildStagedCellForTest(t, Ref(genesisID), 1, `{"key":"alpha"}`)
+	violatingCell := buildStagedCellForTest(t, db.byID[genesisID], `{"key":"alpha"}`)
 	writtenBytes, err := commitCandidateCells(db, []*Cell{violatingCell})
 	if err != nil {
 		t.Fatalf("commit violating cell: %v", err)
 	}
 	db.activeBytes += writtenBytes
-	indexCellAndAdvanceLeaf(db, violatingCell)
+	indexCellAndAdvanceLeaf(db, violatingCell, 1)
 	if err := db.SealActiveSegment(); err != nil {
 		t.Fatalf("SealActiveSegment: %v", err)
 	}

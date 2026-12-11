@@ -10,7 +10,7 @@ func fixedGoldenCellForHashTest() *Cell {
 	return &Cell{
 		ID:        "0123456789abcdef0123456789abcdef",
 		ParentID:  "fedcba9876543210fedcba9876543210",
-		Seq:       7,
+		Seq:       "7",
 		Timestamp: time.Unix(0, 0).UTC(),
 		Kind:      "kv.set",
 		Payload:   json.RawMessage(`{"key":"alpha","value":1}`),
@@ -19,7 +19,7 @@ func fixedGoldenCellForHashTest() *Cell {
 
 func TestShouldMatchGoldenVectorWhenCellMatchesFixedVector_FR007(t *testing.T) {
 	fixedCell := fixedGoldenCellForHashTest()
-	const goldenDigest = "da5db601e4a1456d25ee6fe4255285bee96f656e5861e39fe9a26c11ab382e6c"
+	const goldenDigest = "48250e0c169a3e801e4d07d0b2fb179c978003231f88012415350dc9f8d23674"
 	if gotDigest := ComputeCellHash(fixedCell); gotDigest != goldenDigest {
 		t.Fatalf("ComputeCellHash = %q, want golden %q", gotDigest, goldenDigest)
 	}
@@ -29,7 +29,7 @@ func TestCellJSONRoundTripPreservesPayloadBytes_FR010(t *testing.T) {
 	originalCell := &Cell{
 		ID:        "0123456789abcdef0123456789abcdef",
 		ParentID:  "fedcba9876543210fedcba9876543210",
-		Seq:       3,
+		Seq:       "3",
 		Timestamp: time.Date(2026, 12, 10, 1, 2, 3, 0, time.UTC),
 		Kind:      "kv.set",
 		Payload:   json.RawMessage(`{"z":1,"a":"alpha"}`),

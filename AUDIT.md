@@ -26,3 +26,48 @@ Recorded 2026-12-10 on host CheyTac, linux/amd64, go1.27.5-X:nodwarf5, after imp
 - Verification: `gofmt -l .` prints nothing, `go vet ./...` passes, `go test -count=1 ./...` passes, and `go test -race ./...` passes.
 - Benchmarks: `go test -run '^$' -bench 'Benchmark(GetMemory_FR034|FindTextMemory_FR034)$' -benchmem -benchtime=100x ./benchmarks/` on the audit host measured in-memory Get at 393.3 ns/op and text Find at 35.37 ms/op over the 10,000-cell fixture, meeting the PRD 003 NFR-003 targets of 100 microseconds and 50 milliseconds.
 - Examples: `go run ./examples/todo`, `go run ./examples/agent-session`, and `go run ./examples/concurrent-use` all exit zero.
+
+## PRD 004 optional hash sequence addendum
+
+Recorded 2026-12-11 on host CheyTac, linux/amd64, go1.27.5-X:nodwarf5, after implementing PRD 004 (optional hash sequence):
+
+- Module dependencies unchanged: `go list -m all` prints the main module plus exactly `github.com/google/uuid v1.6.0` and `lukechampine.com/blake3 v1.0.0`.
+- Exported API count: 40 top-level declarations from `go doc -all .` (`Options.DisableHash` and `Cell.PrevHash` are struct fields and do not count; no new sentinel was added), at most 40 (PRD 004 NFR-001).
+- Genesis payload (format 4) records the sequence mode (`disableHash`, absent in hash mode); reopening a recorded store in the other mode fails with `ErrKindGenesisMismatch` before recovery writes, and an earlier-format genesis fails open with `ErrKindGenesisMismatch`.
+- Sequence strings: numeric mode stores decimal positions (`"0"` for genesis) with empty hash fields and empty segment hash fields. Hash mode stores the chained BLAKE3 digest as the sequence, links each cell to the previous sequence with the zero hash at genesis, and seals Merkle roots over the cell hashes.
+- Source file sizes: the largest root file is 594 lines (`db_test.go`); no source file exceeds 600 lines (PRD 004 NFR-002). The largest non-test file is 570 lines (`load.go`).
+- Verification: `gofmt -l .` prints nothing, `go vet ./...` passes, `go test -count=1 ./...` passes, and `go test -race ./...` passes.
+- Benchmarks: `go test -run '^$' -bench 'Benchmark(GetMemory_FR034|FindTextMemory_FR034)$' -benchmem -benchtime=100x ./benchmarks/` on the audit host measured in-memory Get at 274.6 ns/op and text Find at 33.70 ms/op over the 10,000-cell fixture, meeting the PRD 004 NFR-003 targets of 100 microseconds and 50 milliseconds.
+- Examples: `go run ./examples/todo`, `go run ./examples/agent-session`, and `go run ./examples/concurrent-use` all exit zero.
+
+## PRD 005 all records read addendum
+
+Recorded 2026-12-11 on host CheyTac, linux/amd64, go1.27.5-X:nodwarf5, after implementing PRD 005 (all records read):
+
+- Module dependencies unchanged: `go list -m all` prints the main module plus exactly `github.com/google/uuid v1.6.0` and `lukechampine.com/blake3 v1.0.0`.
+- Exported API count: 40 top-level declarations from `go doc -all .` (`All` and `AllOptions` replaced `Iter` and `IterOptions` one for one; no `Iter` declaration remains), at most 40 (PRD 005 NFR-001).
+- Read scope: `All` returns cloned indexed cells in append order across branches and levels by default, excludes consumed cells unless `IncludeConsumed` is set, restricts to leaf ancestors with `LeafPathOnly`, and restricts to parseable key-value cells by key prefix with `Prefix`.
+- Source file sizes: the largest root file is 594 lines (`db_test.go`); no source file exceeds 600 lines (PRD 005 NFR-002). The largest non-test file is 570 lines (`load.go`).
+- Verification: `gofmt -l .` prints nothing, `go vet ./...` passes, `go test -count=1 ./...` passes, and `go test -race ./...` passes.
+- Benchmarks: `go test -run '^$' -bench 'Benchmark(GetMemory_FR034|FindTextMemory_FR034)$' -benchmem -benchtime=100x ./benchmarks/` on the audit host measured in-memory Get at 314.1 ns/op and text Find at 33.77 ms/op over the 10,000-cell fixture, meeting the PRD 005 NFR-003 targets of 100 microseconds and 50 milliseconds. The renamed `BenchmarkAllMemory_FR034` ran at 1x and kept its 10,000-cell count assertion green.
+- Examples: `go run ./examples/todo`, `go run ./examples/agent-session`, and `go run ./examples/concurrent-use` all exit zero.
+
+## PRD 006 pi session example addendum
+
+Recorded 2026-12-11 on host CheyTac, linux/amd64, go1.27.5-X:nodwarf5, after implementing PRD 006 (pi session example):
+
+- Module dependencies and exported API count unchanged: `go list -m all` prints the main module plus exactly `github.com/google/uuid v1.6.0` and `lukechampine.com/blake3 v1.0.0`, and `go doc -all .` still counts 40 top-level declarations (PRD 006 NFR-001). The example uses only public API symbols.
+- Example shape: `examples/pi-session` (462 lines, under the 600-line cap in PRD 006 NFR-002) declares one contract per documented pi entry type, imports entries in file order following pi parent links with rewinds, and prints imported and skipped counts, the leaf-path branch, total records, and a find count after reopen. Entry types and key shapes were checked against the pi upstream session format documentation and local session files without copying session content.
+- Verification: `gofmt -l .` prints nothing, `go vet ./...` passes, and `go test -count=1 ./...` passes.
+- Examples: `go run ./examples/pi-session` exits zero on the built-in synthetic session (10 imported, 0 skipped, 12 total records including dsess genesis and one rewind). `go run ./examples/pi-session <hand-written pi-format file>` exits zero with the unknown entry type counted skipped (5 imported, 1 skipped). Extra arguments fail with a usage error. The three earlier examples still exit zero.
+
+## Post-review fixes addendum
+
+Recorded 2026-12-11 after two review subagents examined the PRD 004 to 006 changes. The full review report is in `specs/code-review/dsess-hash-sequence-all-pi-2026-12-11.md`.
+
+- Genuine format-3 stores (numeric seq cell lines and numeric manifest seqLo/fromSeq fields) now fail open with `ErrKindGenesisMismatch` through genesis-cell format probing in `genesis.go` and a legacy manifest sequence probe in `segment.go`, pinned by on-disk format-3 active and sealed store tests in `legacy_format_test.go` (PRD 004 FR-005).
+- Internal append positions are `uint64` (`nextSeq`, `posByID`, `activeStartSeq`, fork history), so the position after a max-int64 cell no longer wraps. Numeric mode still rejects appends past the ceiling, including seal idempotence at the ceiling, and hash-mode appends past the internal ceiling keep monotonic positions through seal and reopen.
+- Quarantined orphan cells no longer apply their consumes effects on load. They still occupy chain position and tip hash, and stay excluded from indexed records.
+- Numeric-mode loading now skips the seal-chain prev-seal comparison as PRD 004 FR-011 states, pinned by a tampered-prev-seal reopen test. The dead `hashSealedCellLine` helper and its test were removed and replaced with a golden Merkle root vector over fixed leaf digests plus a second-seal prev-seal chaining test.
+- Coverage added for numeric load rejections, durable numeric fork with replacement contracts and reopen, hash-mode fork prev-hash chaining, non-leaf `IncludeConsumed` with returned-cell clone isolation, orphan segment files in genesis validation, and the malformed-cell fixture now indexes through the production helper. The pi-session importer now skips entries the payload limit rejects, skips duplicate pi entry ids, and stores the synthesized id for header lines without one. Nil-map guards were added to cell indexing and key-value view application.
+- Verification after fixes: `gofmt -l .` prints nothing, `go vet ./...` passes, `go test -count=1 ./...` passes (292 tests pass, 0 fail in verbose count), and `go test -race -count=1 ./...` passes. Bounded benchmarks measured in-memory Get at 257.2 ns/op and text Find at 32.80 ms/op. Export count stays at 40, the largest root file is 594 lines (`db_test.go`), and all four examples exit zero. A 17 MiB pi message entry now imports as skipped with exit zero instead of aborting the import.

@@ -282,8 +282,8 @@ func TestShouldRecordBuiltinContractsWhenGenesisCreated_FR001(t *testing.T) {
 	if err := json.Unmarshal(genesisCell.Payload, &payload); err != nil {
 		t.Fatalf("unmarshal genesis payload: %v", err)
 	}
-	if payload.Format != 3 {
-		t.Fatalf("genesis format = %d, want 3", payload.Format)
+	if payload.Format != 4 {
+		t.Fatalf("genesis format = %d, want 4", payload.Format)
 	}
 	if len(payload.Contracts) != 6 {
 		t.Fatalf("genesis contract count = %d, want 6", len(payload.Contracts))
@@ -317,17 +317,20 @@ func TestShouldRecordBuiltinContractsWhenGenesisCreated_FR001(t *testing.T) {
 		t.Fatalf("consume fields[0] = %+v, want ref string required non-nullable", consumeContract.Fields[0])
 	}
 	genesisContract := payload.Contracts[2]
-	if len(genesisContract.Fields) != 5 {
-		t.Fatalf("genesis contract field count = %d, want 5", len(genesisContract.Fields))
+	if len(genesisContract.Fields) != 6 {
+		t.Fatalf("genesis contract field count = %d, want 6", len(genesisContract.Fields))
 	}
 	if genesisContract.Fields[0] != (storedField{Name: "contracts", Category: "array", Required: false, Nullable: true}) {
 		t.Fatalf("genesis contract fields[0] = %+v, want contracts array not-required nullable", genesisContract.Fields[0])
 	}
-	if genesisContract.Fields[1] != (storedField{Name: "format", Category: "number", Required: true, Nullable: false}) {
-		t.Fatalf("genesis contract fields[1] = %+v, want format number required non-nullable", genesisContract.Fields[1])
+	if genesisContract.Fields[1] != (storedField{Name: "disableHash", Category: "bool", Required: false, Nullable: false}) {
+		t.Fatalf("genesis contract fields[1] = %+v, want disableHash bool not-required non-nullable", genesisContract.Fields[1])
 	}
-	if genesisContract.Fields[2] != (storedField{Name: "maxPayloadBytes", Category: "number", Required: true, Nullable: false}) {
-		t.Fatalf("genesis contract fields[2] = %+v, want maxPayloadBytes number required non-nullable", genesisContract.Fields[2])
+	if genesisContract.Fields[2] != (storedField{Name: "format", Category: "number", Required: true, Nullable: false}) {
+		t.Fatalf("genesis contract fields[2] = %+v, want format number required non-nullable", genesisContract.Fields[2])
+	}
+	if genesisContract.Fields[3] != (storedField{Name: "maxPayloadBytes", Category: "number", Required: true, Nullable: false}) {
+		t.Fatalf("genesis contract fields[3] = %+v, want maxPayloadBytes number required non-nullable", genesisContract.Fields[3])
 	}
 	kvSetContract := payload.Contracts[4]
 	if len(kvSetContract.Fields) != 2 {

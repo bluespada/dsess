@@ -56,6 +56,9 @@ func initializeDurableDB(db *DB) error {
 	if genesis.MaxPayloadBytes != db.maxPayloadBytes {
 		return fmt.Errorf("%w: payload limit mismatch: stored %d, supplied %d", ErrPayloadLimitMismatch, genesis.MaxPayloadBytes, db.maxPayloadBytes)
 	}
+	if genesis.DisableHash != db.disableHash {
+		return fmt.Errorf("%w: hash mode mismatch: stored disableHash %t, supplied %t", ErrKindGenesisMismatch, genesis.DisableHash, db.disableHash)
+	}
 	return loadExistingStore(db)
 }
 
@@ -89,7 +92,7 @@ func initializeFreshStore(db *DB) error {
 	if err := appendManifestEdit(db, manifestEdit{Type: "snapshot"}); err != nil {
 		return err
 	}
-	genesisCell, err := createGenesisCell(db.sealCells, db.sealBytes, db.maxPayloadBytes, db.storedContracts)
+	genesisCell, err := createGenesisCell(db.sealCells, db.sealBytes, db.maxPayloadBytes, db.storedContracts, db.disableHash)
 	if err != nil {
 		return err
 	}
@@ -101,7 +104,7 @@ func initializeFreshStore(db *DB) error {
 		return err
 	}
 	db.activeBytes = writtenBytes
-	indexCellAndAdvanceLeaf(db, genesisCell)
+	indexCellAndAdvanceLeaf(db, genesisCell, 0)
 	if err := writeCurrentPointer(db.dir); err != nil {
 		return err
 	}
@@ -135,9 +138,9 @@ func loadExistingStore(db *DB) error {
 			return err
 		}
 	}
-	var expectedSeq int64
+	var expectedSeq uint64
 	var latestForkEdit *manifestEdit
-	var latestForkEditSeq int64
+	var latestForkEditSeq uint64
 	for _, edit := range edits {
 		if edit.Type == "fork" {
 			forkEdit := edit
@@ -203,7 +206,7 @@ func loadExistingStore(db *DB) error {
 	return nil
 }
 
-func loadSealedSegment(db *DB, edit manifestEdit, expectedSeq *int64) error {
+func loadSealedSegment(db *DB, edit manifestEdit, expectedSeq *uint64) error {
 	segmentPath := filepath.Join(db.dir, "segments", filepath.Base(edit.Segment))
 	segmentFile, err := os.Open(segmentPath)
 	if err != nil {
@@ -231,9 +234,15 @@ func loadSealedSegment(db *DB, edit manifestEdit, expectedSeq *int64) error {
 				seenTrailer = true
 				break
 			}
-			digests = append(digests, hashSealedCellLine(line))
-			cellBytesTotal += int64(len(line))
 			parsedCell := parsedLine.Cell
+			if !db.disableHash {
+				digest, err := decodeCellHashDigest(parsedCell.ContentHash)
+				if err != nil {
+					return fmt.Errorf("%w: sealed segment %s: %w", ErrCorruptStore, edit.Segment, err)
+				}
+				digests = append(digests, digest)
+			}
+			cellBytesTotal += int64(len(line))
 			pendingCells = append(pendingCells, &parsedCell)
 		}
 		if readErr != nil {
@@ -258,13 +267,13 @@ func loadSealedSegment(db *DB, edit manifestEdit, expectedSeq *int64) error {
 	if trailer.Segment != edit.Segment || trailer.SeqLo != edit.SeqLo || trailer.SeqHi != edit.SeqHi || trailer.Cells != edit.Cells || trailer.Bytes != edit.Bytes || trailer.MerkleRoot != edit.MerkleRoot {
 		return fmt.Errorf("%w: seal trailer mismatch for segment %s", ErrCorruptStore, edit.Segment)
 	}
-	if trailer.PrevSeal != db.prevSeal {
+	if !db.disableHash && trailer.PrevSeal != db.prevSeal {
 		return fmt.Errorf("%w: seal chain mismatch for segment %s", ErrCorruptStore, edit.Segment)
 	}
 	if cellBytesTotal != trailer.Bytes {
 		return fmt.Errorf("%w: segment %s byte count mismatch", ErrCorruptStore, edit.Segment)
 	}
-	if combineLeafDigests(digests) != trailer.MerkleRoot {
+	if !db.disableHash && combineLeafDigests(digests) != trailer.MerkleRoot {
 		return fmt.Errorf("%w: segment %s merkle root mismatch", ErrCorruptStore, edit.Segment)
 	}
 	for _, cell := range pendingCells {
@@ -280,8 +289,8 @@ func loadSealedSegment(db *DB, edit manifestEdit, expectedSeq *int64) error {
 type sealedLine struct {
 	Type       string `json:"type"`
 	Segment    string `json:"segment"`
-	SeqLo      int64  `json:"seqLo"`
-	SeqHi      int64  `json:"seqHi"`
+	SeqLo      string `json:"seqLo"`
+	SeqHi      string `json:"seqHi"`
 	Cells      int    `json:"cells"`
 	Bytes      int64  `json:"bytes"`
 	MerkleRoot string `json:"merkleRoot"`
@@ -289,7 +298,7 @@ type sealedLine struct {
 	Cell
 }
 
-func loadCommittedActiveSegment(db *DB, expectedSeq *int64) (int64, int64, int64, error) {
+func loadCommittedActiveSegment(db *DB, expectedSeq *uint64) (int64, int64, int64, error) {
 	if _, err := db.activeFile.Seek(0, io.SeekStart); err != nil {
 		return 0, 0, 0, fmt.Errorf("%w: seek active segment: %w", ErrStoreIO, err)
 	}
@@ -329,7 +338,7 @@ func loadCommittedActiveSegment(db *DB, expectedSeq *int64) (int64, int64, int64
 				if parsedLine.IDs[index] != cell.ID {
 					return 0, 0, 0, fmt.Errorf("%w: commit marker id mismatch at pending index %d", ErrCorruptStore, index)
 				}
-				if cell.Seq < *expectedSeq {
+				if sealedPosition, knownPosition := db.posByID[cell.ID]; knownPosition && sealedPosition < *expectedSeq {
 					if err := validateDuplicateSealedCell(db, cell); err != nil {
 						return 0, 0, 0, err
 					}
@@ -363,25 +372,25 @@ type activeLine struct {
 	Cell
 }
 
-func indexLoadedCell(db *DB, cell *Cell, expectedSeq *int64) error {
-	if cell.Seq != *expectedSeq {
-		return fmt.Errorf("%w: cell %s seq %d breaks contiguity at %d", ErrCorruptStore, cell.ID, cell.Seq, *expectedSeq)
-	}
+func indexLoadedCell(db *DB, cell *Cell, expectedSeq *uint64) error {
+	position := *expectedSeq
 	*expectedSeq++
-	if cell.ContentHash != ComputeCellHash(cell) {
-		return fmt.Errorf("%w: cell %s content hash mismatch", ErrCorruptStore, cell.ID)
+	if err := validateLoadedCellSequence(db, cell, position); err != nil {
+		return err
 	}
-	if cell.Seq == 0 && cell.Kind != genesisKind {
-		return fmt.Errorf("%w: cell %s at seq 0 is not a genesis cell", ErrCorruptStore, cell.ID)
+	db.posByID[cell.ID] = position
+	db.tipHash = cell.Seq
+	if position == 0 && cell.Kind != genesisKind {
+		return fmt.Errorf("%w: cell %s at position 0 is not a genesis cell", ErrCorruptStore, cell.ID)
 	}
-	if cell.Seq == 0 && cell.Kind == genesisKind {
+	if position == 0 && cell.Kind == genesisKind {
 		var payload genesisPayload
 		if err := json.Unmarshal(cell.Payload, &payload); err == nil && len(payload.Contracts) > 0 {
 			db.recordForkContractSet(0, payload.Contracts)
 		}
 	}
-	if cell.Seq != 0 {
-		effectiveEntry, contractExists := findStoredContractEntry(db.contractsEffectiveAtSeq(cell.Seq), cell.Kind)
+	if position != 0 {
+		effectiveEntry, contractExists := findStoredContractEntry(db.contractsEffectiveAtSeq(position), cell.Kind)
 		if !contractExists {
 			return fmt.Errorf("%w: cell %s kind %q has no registered contract", ErrCorruptStore, cell.ID, cell.Kind)
 		}
@@ -398,7 +407,7 @@ func indexLoadedCell(db *DB, cell *Cell, expectedSeq *int64) error {
 				return fmt.Errorf("%w: cell %s: %w", ErrCorruptStore, cell.ID, err)
 			}
 			if len(payload.Contracts) > 0 {
-				db.recordForkContractSet(cell.Seq, payload.Contracts)
+				db.recordForkContractSet(position, payload.Contracts)
 			}
 		}
 	}
@@ -427,9 +436,6 @@ func indexLoadedCell(db *DB, cell *Cell, expectedSeq *int64) error {
 		}
 		stagedConsumes[consumedID] = true
 	}
-	for consumedID := range stagedConsumes {
-		db.consumed[consumedID] = true
-	}
 	db.seenIDs[cell.ID] = true
 	if cell.ParentID != "" {
 		if _, parentExists := db.byID[cell.ParentID]; !parentExists {
@@ -437,10 +443,13 @@ func indexLoadedCell(db *DB, cell *Cell, expectedSeq *int64) error {
 			return nil
 		}
 	}
+	for consumedID := range stagedConsumes {
+		db.consumed[consumedID] = true
+	}
 	if _, duplicate := db.byID[cell.ID]; duplicate {
 		return fmt.Errorf("%w: duplicate cell id %s", ErrCorruptStore, cell.ID)
 	}
-	indexCellAndAdvanceLeaf(db, cell)
+	indexCellAndAdvanceLeaf(db, cell, position)
 	return nil
 }
 
@@ -545,27 +554,6 @@ func marshalCommitMarker(ids []string) ([]byte, error) {
 	return append(markerLine, '\n'), nil
 }
 
-func parseManifestEdits(manifestBytes []byte) ([]manifestEdit, int64, error) {
-	var edits []manifestEdit
-	var committedBytes int64
-	for _, line := range splitRawLines(manifestBytes) {
-		if !bytes.HasSuffix(line, []byte("\n")) {
-			break
-		}
-		if len(bytes.TrimSpace(line)) == 0 {
-			committedBytes += int64(len(line))
-			continue
-		}
-		var edit manifestEdit
-		if err := json.Unmarshal(line, &edit); err != nil {
-			return nil, 0, fmt.Errorf("%w: parse manifest edit: %w", ErrCorruptStore, err)
-		}
-		edits = append(edits, edit)
-		committedBytes += int64(len(line))
-	}
-	return edits, committedBytes, nil
-}
-
 func truncateFileSync(path string, size int64) error {
 	fileHandle, err := os.OpenFile(path, os.O_RDWR, 0o600)
 	if err != nil {
@@ -579,19 +567,4 @@ func truncateFileSync(path string, size int64) error {
 		return fmt.Errorf("%w: sync %s: %w", ErrStoreIO, filepath.Base(path), err)
 	}
 	return nil
-}
-
-func splitRawLines(rawBytes []byte) [][]byte {
-	var lines [][]byte
-	start := 0
-	for index, b := range rawBytes {
-		if b == '\n' {
-			lines = append(lines, rawBytes[start:index+1])
-			start = index + 1
-		}
-	}
-	if start < len(rawBytes) {
-		lines = append(lines, rawBytes[start:])
-	}
-	return lines
 }

@@ -6,9 +6,11 @@ import (
 	"strings"
 )
 
-// IterOptions carries the prefix filter for Iter. An empty Prefix matches every kv cell.
-type IterOptions struct {
-	Prefix string
+// AllOptions carries the scope filters for All. Prefix restricts results to kv cells whose key carries the prefix, and an empty Prefix returns every kind in scope. IncludeConsumed includes consumed cells, and the zero value excludes consumed cells. LeafPathOnly restricts results to ancestors of the current leaf, and the zero value returns every indexed cell in append order across branches and levels.
+type AllOptions struct {
+	Prefix          string
+	IncludeConsumed bool
+	LeafPathOnly    bool
 }
 
 // GetOptions carries the read options for Get. IncludeConsumed includes consumed kv cells in resolution; the zero value excludes consumed kv cells.
@@ -100,6 +102,12 @@ func findUnconsumedKVValue(db *DB, key string) (json.RawMessage, bool) {
 }
 
 func applyKVCellToView(db *DB, cell *Cell) {
+	if db.kvCache == nil {
+		db.kvCache = make(map[*Cell]kvParsedCell)
+	}
+	if db.kvView == nil {
+		db.kvView = make(map[string]kvViewEntry)
+	}
 	parsedCell, err := parseKVCell(db, cell)
 	if err != nil {
 		return
@@ -154,25 +162,44 @@ func (db *DB) Delete(key string) (Ref, error) {
 	return db.appendOneInternal(kvDeleteKind, payload)
 }
 
-// Iter returns kv cells on the current leaf path in ascending seq order restricted to opts.Prefix. Iter includes superseded sets and tombstones on that path and skips kv cells whose payloads do not parse. Iter returns an error for a closed DB.
-func (db *DB) Iter(opts IterOptions) ([]*Cell, error) {
+// All returns cloned cells in ascending append order. All returns every indexed cell across branches and levels unless opts.LeafPathOnly restricts results to ancestors of the current leaf. All excludes consumed cells unless opts.IncludeConsumed is true. A non-empty opts.Prefix restricts results to kv cells whose key carries the prefix and skips kv cells whose payloads do not parse. All returns an error for a closed DB.
+func (db *DB) All(opts AllOptions) ([]*Cell, error) {
 	if err := requireOpenDB(db); err != nil {
 		return nil, err
 	}
-	matchedCells := make([]*Cell, 0)
-	for _, cell := range collectLeafPathCells(db) {
-		if cell.Kind != kvSetKind && cell.Kind != kvDeleteKind {
+	sourceCells := collectAllCellsInOrder(db, opts.LeafPathOnly)
+	matchedCells := make([]*Cell, 0, len(sourceCells))
+	for _, cell := range sourceCells {
+		if !opts.IncludeConsumed && db.consumed[cell.ID] {
 			continue
 		}
-		key, err := readKVCellKey(db, cell)
-		if err != nil {
+		if opts.Prefix != "" && !matchesKVKeyPrefix(db, cell, opts.Prefix) {
 			continue
 		}
-		if strings.HasPrefix(key, opts.Prefix) {
-			matchedCells = append(matchedCells, cloneCell(cell))
-		}
+		matchedCells = append(matchedCells, cloneCell(cell))
 	}
 	return matchedCells, nil
+}
+
+func collectAllCellsInOrder(db *DB, leafPathOnly bool) []*Cell {
+	if leafPathOnly {
+		return collectLeafPathCells(db)
+	}
+	sourceCells := make([]*Cell, 0, len(db.order))
+	for _, cellID := range db.order {
+		if cell := db.byID[cellID]; cell != nil {
+			sourceCells = append(sourceCells, cell)
+		}
+	}
+	return sourceCells
+}
+
+func matchesKVKeyPrefix(db *DB, cell *Cell, prefix string) bool {
+	if cell.Kind != kvSetKind && cell.Kind != kvDeleteKind {
+		return false
+	}
+	key, err := readKVCellKey(db, cell)
+	return err == nil && strings.HasPrefix(key, prefix)
 }
 
 func readKVCellKey(db *DB, cell *Cell) (string, error) {

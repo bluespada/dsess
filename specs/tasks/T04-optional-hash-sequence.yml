@@ -1,0 +1,107 @@
+- name: Sequence string mode and genesis record
+  description: Add the hash-disable option, string sequence fields, and the genesis format era carrying the mode.
+  content: |
+    Satisfies: FR-001, FR-002, FR-003, FR-004, FR-005, FR-015
+
+    Owns the Options hash-disable field and DB mode field in db.go, the
+    Cell sequence and prev-hash fields plus the genesis payload mode
+    field and genesis format era in cell.go, the hash input layout
+    (prev-hash first, sequence and content-hash excluded) in
+    ComputeCellHash, and genesis cell creation at position 0 in both
+    modes. Genesis extraction in genesis.go reads the recorded mode
+    from the payload itself and verifies the genesis cell under that
+    mode. Earlier format eras fail extraction matching
+    ErrKindGenesisMismatch.
+  status: complete
+  dependsOn: []
+  goals:
+    - Fresh in-memory and durable genesis cells carry seq "0" with empty hash fields in numeric mode
+    - Fresh genesis cells link prev-hash to the zero hash and seq equals content hash in BLAKE3 mode
+    - Genesis payload records the mode and the new format era value
+    - An earlier-format genesis fails open matching ErrKindGenesisMismatch
+    - go test ./... passes
+  authored:
+    - bluespada
+  createdAt: 2026-12-11T11:44:20Z
+  updatedAt: 2026-12-11T11:51:45Z
+
+- name: Append and load mode enforcement
+  description: Assign and verify sequence values per mode on every append and load path, with the numeric ceiling guard.
+  content: |
+    Satisfies: FR-006, FR-007, FR-008, FR-009, FR-010, FR-014
+
+    Owns candidate cell construction in append.go (per-mode sequence
+    assignment, batch chaining in BLAKE3 mode, tip tracking, and the
+    numeric ceiling rejection in batch validation), the preflight mode
+    comparison in load.go before any recovery write, and loaded-cell
+    verification in load.go: chain verification in BLAKE3 mode,
+    decimal contiguity plus empty-hash-field rejection in numeric
+    mode. All append paths funnel through candidate construction, so
+    key-value writes, consume, rewind, and fork inherit the mode.
+  status: complete
+  dependsOn:
+    - Sequence string mode and genesis record
+  goals:
+    - Append, batch, Set, Delete, Consume, and Rewind assign seq strings and links per mode; batch cells chain in input order
+    - Reopen with the other mode matches ErrKindGenesisMismatch and store files are byte-identical
+    - A tampered BLAKE3-mode cell fails open matching ErrCorruptStore; a tampered numeric-mode value loads
+    - Numeric append at the int64 ceiling succeeds once, the next append matches ErrInvalidInput with no cell indexed and leaf unchanged, and a batch crossing the ceiling indexes no cell
+    - ValidateGenesisContracts accepts stores of either mode
+    - go test ./... passes
+  authored:
+    - bluespada
+  createdAt: 2026-12-11T11:44:20Z
+  updatedAt: 2026-12-11T11:51:45Z
+
+- name: Segment merkle and fork sequence rekey
+  description: Seal and load segments per mode and carry sequence strings through fork records and read ordering.
+  content: |
+    Satisfies: FR-011, FR-012, FR-013
+
+    Owns segment.go sealing and duplicate-sealed-cell validation and
+    the segment structs there (Merkle leaves are decoded cell hashes
+    in BLAKE3 mode and skipped in numeric mode, trailer and manifest
+    sequence fields become strings, first-segment chain link is the
+    zero hash in BLAKE3 mode), loadSealedSegment verification in
+    load.go, fork payload and manifest sequence fields as strings in
+    fork.go with contract effectiveness resolved by internal
+    position, and Find/Iter ordering by internal position in find.go.
+  status: complete
+  dependsOn:
+    - Append and load mode enforcement
+  goals:
+    - BLAKE3 sealed trailer carries a non-empty root and zero-hash first prev-seal, second segment chains to the first root; numeric sealed trailer hash fields are empty
+    - Both modes reopen after sealing and read sealed cells back
+    - Fork records the target seq string per mode and appends after fork validate under effective contracts in both modes
+    - Find tie-breaking and Iter order match append position in both modes
+    - go test ./... passes
+  authored:
+    - bluespada
+  createdAt: 2026-12-11T11:44:20Z
+  updatedAt: 2026-12-11T11:51:45Z
+
+- name: Hash sequence docs examples audit
+  description: Document the sequence modes and re-verify release gates.
+  content: |
+    Satisfies: FR-001, FR-002, NFR-001, NFR-002, NFR-003
+
+    Owns README.md, AUDIT.md, and Godoc updates for the new option and
+    string sequence, the glossary genesis entry in specs/SPECS.md, and
+    any example fixes. The README states both modes, the string
+    sequence representation, zero-hash genesis anchor, genesis
+    recording, reopen mismatch, format-era rejection, and the numeric
+    mode loss of tamper detection. The audit re-records module
+    listing, export count, file sizes, and a bounded benchmark run.
+  status: complete
+  dependsOn:
+    - Segment merkle and fork sequence rekey
+  goals:
+    - README mode section matches implemented defaults, representations, recording, and mismatch behavior
+    - go doc renders the option and cell sequence fields with per-mode meaning
+    - Exported declaration count from go doc is at or under 40 and no source file exceeds 600 lines
+    - gofmt -l . reports nothing, go vet ./... passes, go test ./... passes
+    - AUDIT.md records module, export, size, and benchmark gate results
+  authored:
+    - bluespada
+  createdAt: 2026-12-11T11:44:20Z
+  updatedAt: 2026-12-11T11:51:45Z

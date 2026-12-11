@@ -102,27 +102,27 @@ func BenchmarkAppendBatchMemory_FR034(b *testing.B) {
 	}
 }
 
-func BenchmarkIterMemory_FR034(b *testing.B) {
+func BenchmarkAllMemory_FR034(b *testing.B) {
 	db, _ := openBenchmarkMemoryDB(b)
 	b.Run("All", func(b *testing.B) {
 		for index := 0; index < b.N; index++ {
-			cells, err := db.Iter(dsess.IterOptions{})
+			cells, err := db.All(dsess.AllOptions{LeafPathOnly: true, Prefix: "item:"})
 			if err != nil {
-				b.Fatalf("Iter: %v", err)
+				b.Fatalf("All: %v", err)
 			}
 			if len(cells) != 10000 {
-				b.Fatalf("Iter count = %d, want 10000", len(cells))
+				b.Fatalf("All count = %d, want 10000", len(cells))
 			}
 		}
 	})
 	b.Run("Prefix", func(b *testing.B) {
 		for index := 0; index < b.N; index++ {
-			cells, err := db.Iter(dsess.IterOptions{Prefix: "item:0001"})
+			cells, err := db.All(dsess.AllOptions{LeafPathOnly: true, Prefix: "item:0001"})
 			if err != nil {
-				b.Fatalf("Iter prefix: %v", err)
+				b.Fatalf("All prefix: %v", err)
 			}
 			if len(cells) == 0 {
-				b.Fatal("Iter prefix returned no cells")
+				b.Fatal("All prefix returned no cells")
 			}
 		}
 	})

@@ -180,8 +180,8 @@ func TestShouldRecreateMissingActiveSegmentWhenReopeningSealedStore_FR009(t *tes
 	if appendedCell == nil {
 		t.Fatalf("appended cell %s missing after reopen", afterRef)
 	}
-	if appendedCell.Seq != 2 {
-		t.Fatalf("appended cell seq = %d, want 2 after sealed genesis and alpha", appendedCell.Seq)
+	if reopenedDB.posByID[appendedCell.ID] != 2 {
+		t.Fatalf("appended cell position = %d, want 2 after sealed genesis and alpha", reopenedDB.posByID[appendedCell.ID])
 	}
 	value, ok, err := reopenedDB.Get("beta", GetOptions{})
 	if err != nil || !ok || string(value) != `"two"` {
@@ -259,7 +259,7 @@ func TestShouldLoadSealedSegmentsInManifestOrderWhenFilenamesSortDifferently_FR0
 	if appendedCell == nil {
 		t.Fatalf("appended cell %s missing after manifest-order reopen", gammaRef)
 	}
-	if appendedCell.Seq != 3 {
-		t.Fatalf("appended cell seq = %d, want 3 after genesis, alpha, and beta", appendedCell.Seq)
+	if reopenedDB.posByID[appendedCell.ID] != 3 {
+		t.Fatalf("appended cell position = %d, want 3 after genesis, alpha, and beta", reopenedDB.posByID[appendedCell.ID])
 	}
 }

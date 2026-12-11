@@ -176,7 +176,7 @@ func TestLoadDropsUnmarkedBatchTail_FR027(t *testing.T) {
 	storeDir := t.TempDir()
 	db := openDurableDBForTest(t, storeDir, nil)
 	leafRef := appendKVSetCell(t, db, `{"key":"a","value":1}`)
-	unmarkedCell := buildStagedCellForTest(t, leafRef, db.nextSeq, `{"key":"b","value":2}`)
+	unmarkedCell := buildStagedCellForTest(t, db.byID[string(leafRef)], `{"key":"b","value":2}`)
 	unmarkedLine, err := marshalCellLineBytes(unmarkedCell)
 	if err != nil {
 		t.Fatalf("marshal unmarked cell: %v", err)
@@ -195,7 +195,7 @@ func TestLoadDropsUnmarkedBatchTail_FR027(t *testing.T) {
 	}
 }
 
-func buildStagedCellForTest(t *testing.T, parentRef Ref, seq int64, payload string) *Cell {
+func buildStagedCellForTest(t *testing.T, parent *Cell, payload string) *Cell {
 	t.Helper()
 	cellID, err := generateCellID()
 	if err != nil {
@@ -203,14 +203,19 @@ func buildStagedCellForTest(t *testing.T, parentRef Ref, seq int64, payload stri
 	}
 	cell := &Cell{
 		ID:        cellID,
-		ParentID:  string(parentRef),
-		Seq:       seq,
+		ParentID:  parent.ID,
+		PrevHash:  parent.Seq,
 		Timestamp: time.Now().UTC(),
 		Kind:      kvSetKind,
 		Payload:   json.RawMessage(payload),
 	}
-	cell.ContentHash = ComputeCellHash(cell)
+	reassignStagedCellHashForTest(cell)
 	return cell
+}
+
+func reassignStagedCellHashForTest(cell *Cell) {
+	cell.ContentHash = ComputeCellHash(cell)
+	cell.Seq = cell.ContentHash
 }
 
 func splitNonEmptyLines(rawBytes []byte) [][]byte {

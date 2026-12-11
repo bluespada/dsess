@@ -22,8 +22,8 @@ const (
 type segmentTrailer struct {
 	Type       string `json:"type"`
 	Segment    string `json:"segment"`
-	SeqLo      int64  `json:"seqLo"`
-	SeqHi      int64  `json:"seqHi"`
+	SeqLo      string `json:"seqLo"`
+	SeqHi      string `json:"seqHi"`
 	Cells      int    `json:"cells"`
 	Bytes      int64  `json:"bytes"`
 	MerkleRoot string `json:"merkleRoot"`
@@ -33,14 +33,14 @@ type segmentTrailer struct {
 type manifestEdit struct {
 	Type       string           `json:"type"`
 	Segment    string           `json:"segment,omitempty"`
-	SeqLo      int64            `json:"seqLo,omitempty"`
-	SeqHi      int64            `json:"seqHi,omitempty"`
+	SeqLo      string           `json:"seqLo,omitempty"`
+	SeqHi      string           `json:"seqHi,omitempty"`
 	Cells      int              `json:"cells,omitempty"`
 	Bytes      int64            `json:"bytes,omitempty"`
 	MerkleRoot string           `json:"merkleRoot,omitempty"`
 	LevelID    string           `json:"levelId,omitempty"`
 	FromRef    string           `json:"fromRef,omitempty"`
-	FromSeq    int64            `json:"fromSeq,omitempty"`
+	FromSeq    string           `json:"fromSeq,omitempty"`
 	Contracts  []storedContract `json:"contracts,omitempty"`
 }
 
@@ -108,10 +108,10 @@ func sealActiveSegmentLocked(db *DB) error {
 
 func collectSealCells(db *DB) []*Cell {
 	acceptedStart := sort.Search(len(db.order), func(index int) bool {
-		return db.byID[db.order[index]].Seq >= db.activeStartSeq
+		return db.posByID[db.order[index]] >= db.activeStartSeq
 	})
 	quarantinedStart := sort.Search(len(db.quarantined), func(index int) bool {
-		return db.quarantined[index].Seq >= db.activeStartSeq
+		return db.posByID[db.quarantined[index].ID] >= db.activeStartSeq
 	})
 	cells := make([]*Cell, 0, (len(db.order)-acceptedStart)+(len(db.quarantined)-quarantinedStart))
 	acceptedIndex := acceptedStart
@@ -124,7 +124,7 @@ func collectSealCells(db *DB) []*Cell {
 		case acceptedIndex >= len(db.order):
 			cells = append(cells, db.quarantined[quarantinedIndex])
 			quarantinedIndex++
-		case db.byID[db.order[acceptedIndex]].Seq < db.quarantined[quarantinedIndex].Seq:
+		case db.posByID[db.order[acceptedIndex]] < db.posByID[db.quarantined[quarantinedIndex].ID]:
 			cells = append(cells, db.byID[db.order[acceptedIndex]])
 			acceptedIndex++
 		default:
@@ -146,10 +146,11 @@ func validateDuplicateSealedCell(db *DB, cell *Cell) error {
 		}
 	}
 	if existingCell == nil {
-		return fmt.Errorf("%w: active cell %s duplicates seq %d with no sealed cell", ErrCorruptStore, cell.ID, cell.Seq)
+		return fmt.Errorf("%w: active cell %s duplicates seq %s with no sealed cell", ErrCorruptStore, cell.ID, cell.Seq)
 	}
-	if existingCell.Seq != cell.Seq || existingCell.ParentID != cell.ParentID || existingCell.Kind != cell.Kind || !existingCell.Timestamp.Equal(cell.Timestamp) || !bytes.Equal(existingCell.Payload, cell.Payload) || !matchesCellRefs(existingCell.Deps, cell.Deps) || !matchesCellRefs(existingCell.Consumes, cell.Consumes) || existingCell.ContentHash != cell.ContentHash || cell.ContentHash != ComputeCellHash(cell) {
-		return fmt.Errorf("%w: active cell %s diverges from sealed cell at seq %d", ErrCorruptStore, cell.ID, cell.Seq)
+	hashMatches := db.disableHash || (cell.Seq == cell.ContentHash && cell.ContentHash == ComputeCellHash(cell))
+	if existingCell.Seq != cell.Seq || existingCell.PrevHash != cell.PrevHash || existingCell.ParentID != cell.ParentID || existingCell.Kind != cell.Kind || !existingCell.Timestamp.Equal(cell.Timestamp) || !bytes.Equal(existingCell.Payload, cell.Payload) || !matchesCellRefs(existingCell.Deps, cell.Deps) || !matchesCellRefs(existingCell.Consumes, cell.Consumes) || existingCell.ContentHash != cell.ContentHash || !hashMatches {
+		return fmt.Errorf("%w: active cell %s diverges from sealed cell at seq %s", ErrCorruptStore, cell.ID, cell.Seq)
 	}
 	return nil
 }
@@ -200,7 +201,7 @@ func rotateActiveSegmentAfterDuplicateLoad(db *DB, duplicateBytes int64, committ
 	return int64(len(trailingBytes)), nil
 }
 
-func writeSealedSegment(db *DB, segmentName string, sealedCells []*Cell, seqLo int64, seqHi int64) (string, error) {
+func writeSealedSegment(db *DB, segmentName string, sealedCells []*Cell, seqLo string, seqHi string) (string, error) {
 	segmentsDir := filepath.Join(db.dir, "segments")
 	segmentPath := filepath.Join(segmentsDir, segmentName)
 	segmentFile, err := os.OpenFile(segmentPath, os.O_CREATE|os.O_WRONLY|os.O_TRUNC, 0o600)
@@ -220,10 +221,20 @@ func writeSealedSegment(db *DB, segmentName string, sealedCells []*Cell, seqLo i
 			segmentFile.Close()
 			return "", fmt.Errorf("%w: write sealed segment: %w", ErrSealFailed, err)
 		}
-		digests = append(digests, hashSealedCellLine(line))
+		if !db.disableHash {
+			digest, err := decodeCellHashDigest(cell.ContentHash)
+			if err != nil {
+				segmentFile.Close()
+				return "", fmt.Errorf("%w: decode cell hash for sealed segment: %w", ErrSealFailed, err)
+			}
+			digests = append(digests, digest)
+		}
 		totalBytes += int64(len(line))
 	}
-	root := combineLeafDigests(digests)
+	root := ""
+	if !db.disableHash {
+		root = combineLeafDigests(digests)
+	}
 	trailer := segmentTrailer{
 		Type:       "seal",
 		Segment:    segmentName,
@@ -342,10 +353,17 @@ func combineLeafDigests(digests [][32]byte) string {
 	return hex.EncodeToString(digests[0][:])
 }
 
-func hashSealedCellLine(line []byte) [32]byte {
+func decodeCellHashDigest(digestHex string) ([32]byte, error) {
 	var digest [32]byte
-	blake3.DeriveKey(digest[:], segmentLeafContext, line)
-	return digest
+	decodedDigest, err := hex.DecodeString(digestHex)
+	if err != nil {
+		return digest, fmt.Errorf("invalid cell hash digest %q: %w", digestHex, err)
+	}
+	if len(decodedDigest) != len(digest) {
+		return digest, fmt.Errorf("invalid cell hash digest %q: want 32 bytes", digestHex)
+	}
+	copy(digest[:], decodedDigest)
+	return digest, nil
 }
 
 func hashNodePair(left [32]byte, right [32]byte) [32]byte {
@@ -396,6 +414,61 @@ func appendManifestEdit(db *DB, edit manifestEdit) error {
 		return fmt.Errorf("%w: sync manifest: %w", ErrSealFailed, err)
 	}
 	return nil
+}
+
+func parseManifestEdits(manifestBytes []byte) ([]manifestEdit, int64, error) {
+	var edits []manifestEdit
+	var committedBytes int64
+	for _, line := range splitRawLines(manifestBytes) {
+		if !bytes.HasSuffix(line, []byte("\n")) {
+			break
+		}
+		if len(bytes.TrimSpace(line)) == 0 {
+			committedBytes += int64(len(line))
+			continue
+		}
+		if hasLegacyNumericManifestSeq(line) {
+			return nil, 0, fmt.Errorf("%w: manifest uses the pre-format-%d sequence encoding; the store must be recreated in a new store", ErrKindGenesisMismatch, genesisFormat)
+		}
+		var edit manifestEdit
+		if err := json.Unmarshal(line, &edit); err != nil {
+			return nil, 0, fmt.Errorf("%w: parse manifest edit: %w", ErrCorruptStore, err)
+		}
+		edits = append(edits, edit)
+		committedBytes += int64(len(line))
+	}
+	return edits, committedBytes, nil
+}
+
+func hasLegacyNumericManifestSeq(line []byte) bool {
+	var probe struct {
+		SeqLo   json.RawMessage `json:"seqLo"`
+		FromSeq json.RawMessage `json:"fromSeq"`
+	}
+	if json.Unmarshal(line, &probe) != nil {
+		return false
+	}
+	for _, rawSeq := range []json.RawMessage{probe.SeqLo, probe.FromSeq} {
+		if len(rawSeq) > 0 && (rawSeq[0] == '-' || (rawSeq[0] >= '0' && rawSeq[0] <= '9')) {
+			return true
+		}
+	}
+	return false
+}
+
+func splitRawLines(rawBytes []byte) [][]byte {
+	var lines [][]byte
+	start := 0
+	for index, b := range rawBytes {
+		if b == '\n' {
+			lines = append(lines, rawBytes[start:index+1])
+			start = index + 1
+		}
+	}
+	if start < len(rawBytes) {
+		lines = append(lines, rawBytes[start:])
+	}
+	return lines
 }
 
 func writeFileSync(path string, content []byte) error {

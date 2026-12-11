@@ -66,7 +66,7 @@ func TestSealActiveSegmentWritesTrailerAndManifest_FR006_FR028(t *testing.T) {
 	if err := json.Unmarshal(lines[len(lines)-1], &trailer); err != nil {
 		t.Fatalf("parse trailer: %v", err)
 	}
-	if trailer.Type != "seal" || trailer.Cells != 3 || trailer.MerkleRoot == "" || trailer.PrevSeal != "" {
+	if trailer.Type != "seal" || trailer.Cells != 3 || trailer.MerkleRoot == "" || trailer.PrevSeal != zeroSeqHash {
 		t.Fatalf("unexpected trailer: %+v", trailer)
 	}
 	manifestBytes, err := os.ReadFile(filepath.Join(storeDir, "MANIFEST-000001.jsonl"))
@@ -372,5 +372,61 @@ func TestShouldReopenAfterFailedSealRotationWithoutRetry_FR006_FR028(t *testing.
 	value, ok, err = secondReopenDB.Get("b", GetOptions{})
 	if err != nil || !ok || string(value) != `"two"` {
 		t.Fatalf("Get b after second reopen = %s, %v, %v", value, ok, err)
+	}
+}
+
+func TestShouldChainSecondSealPrevSealToFirstRoot_FR011(t *testing.T) {
+	storeDir := t.TempDir()
+	db := openDurableDBForTest(t, storeDir, nil)
+	defer db.Close()
+	if _, err := db.Set("a", json.RawMessage(`"one"`)); err != nil {
+		t.Fatalf("Set a: %v", err)
+	}
+	if err := db.SealActiveSegment(); err != nil {
+		t.Fatalf("first SealActiveSegment: %v", err)
+	}
+	if _, err := db.Set("b", json.RawMessage(`"two"`)); err != nil {
+		t.Fatalf("Set b: %v", err)
+	}
+	if err := db.SealActiveSegment(); err != nil {
+		t.Fatalf("second SealActiveSegment: %v", err)
+	}
+	entries, err := os.ReadDir(filepath.Join(storeDir, "segments"))
+	if err != nil {
+		t.Fatalf("read segments directory: %v", err)
+	}
+	var firstRoot string
+	var secondPrevSeal string
+	var secondRoot string
+	segmentCount := 0
+	for _, entry := range entries {
+		if filepath.Ext(entry.Name()) != ".jsonl" {
+			continue
+		}
+		segmentCount++
+		segmentBytes, err := os.ReadFile(filepath.Join(storeDir, "segments", entry.Name()))
+		if err != nil {
+			t.Fatalf("read segment %s: %v", entry.Name(), err)
+		}
+		lines := splitNonEmptyLines(segmentBytes)
+		var trailer segmentTrailer
+		if err := json.Unmarshal(lines[len(lines)-1], &trailer); err != nil {
+			t.Fatalf("parse trailer %s: %v", entry.Name(), err)
+		}
+		if trailer.PrevSeal == zeroSeqHash {
+			firstRoot = trailer.MerkleRoot
+		} else {
+			secondPrevSeal = trailer.PrevSeal
+			secondRoot = trailer.MerkleRoot
+		}
+	}
+	if segmentCount != 2 {
+		t.Fatalf("sealed segment count = %d, want 2", segmentCount)
+	}
+	if firstRoot == "" || secondRoot == "" || secondRoot == firstRoot {
+		t.Fatalf("seal roots first=%q second=%q, want two distinct non-empty roots", firstRoot, secondRoot)
+	}
+	if secondPrevSeal != firstRoot {
+		t.Fatalf("second trailer prevSeal = %q, want first root %q", secondPrevSeal, firstRoot)
 	}
 }

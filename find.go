@@ -28,7 +28,7 @@ type scoredCell struct {
 	score float64
 }
 
-// Find returns cells on the current leaf path matching query. Find excludes consumed cells unless query.IncludeConsumed is true. Text matches rank by descending BM25 score with seq order breaking ties. Find returns an error for a closed DB.
+// Find returns cells on the current leaf path matching query. Find excludes consumed cells unless query.IncludeConsumed is true. Text matches rank by descending BM25 score with append order breaking ties. Find returns an error for a closed DB.
 func (db *DB) Find(query FindQuery) ([]Hit, error) {
 	if err := requireOpenDB(db); err != nil {
 		return nil, err
@@ -46,7 +46,7 @@ func (db *DB) Find(query FindQuery) ([]Hit, error) {
 		} else {
 			textCandidates = filterCellsByKind(textCandidates, query.Kind)
 		}
-		scoredCells = scoreCellsByText(textCandidates, query.Text)
+		scoredCells = scoreCellsByText(db, textCandidates, query.Text)
 		if query.Prefix != "" {
 			scoredCells = filterScoredByKeyPrefix(db, scoredCells, query.Prefix)
 		}
@@ -150,11 +150,11 @@ func findLatestScoredByKeyPrefix(db *DB, candidates []*Cell, prefix string) []sc
 			latestCells = append(latestCells, scoredCell{cell: cell})
 		}
 	}
-	sort.Slice(latestCells, func(i, j int) bool { return latestCells[i].cell.Seq < latestCells[j].cell.Seq })
+	sort.Slice(latestCells, func(i, j int) bool { return db.posByID[latestCells[i].cell.ID] < db.posByID[latestCells[j].cell.ID] })
 	return latestCells
 }
 
-func scoreCellsByText(candidates []*Cell, queryText string) []scoredCell {
+func scoreCellsByText(db *DB, candidates []*Cell, queryText string) []scoredCell {
 	queryTerms := tokenizeSearchText(queryText)
 	if len(queryTerms) == 0 || len(candidates) == 0 {
 		return nil
@@ -199,7 +199,7 @@ func scoreCellsByText(candidates []*Cell, queryText string) []scoredCell {
 		if scoredCells[i].score != scoredCells[j].score {
 			return scoredCells[i].score > scoredCells[j].score
 		}
-		return scoredCells[i].cell.Seq < scoredCells[j].cell.Seq
+		return db.posByID[scoredCells[i].cell.ID] < db.posByID[scoredCells[j].cell.ID]
 	})
 	return scoredCells
 }

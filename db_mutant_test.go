@@ -34,7 +34,7 @@ func TestShouldRejectFindWhenDBClosed_FR022(t *testing.T) {
 	}
 }
 
-func TestShouldRejectIterWhenDBClosed_FR025(t *testing.T) {
+func TestShouldRejectAllWhenDBClosed_FR005(t *testing.T) {
 	db, err := OpenMemory(nil)
 	if err != nil {
 		t.Fatalf("OpenMemory: %v", err)
@@ -42,9 +42,9 @@ func TestShouldRejectIterWhenDBClosed_FR025(t *testing.T) {
 	if err := db.Close(); err != nil {
 		t.Fatalf("Close: %v", err)
 	}
-	_, err = db.Iter(IterOptions{})
+	_, err = db.All(AllOptions{})
 	if err == nil || !errors.Is(err, ErrDBClosed) {
-		t.Fatalf("Iter error = %v, want db is closed", err)
+		t.Fatalf("All error = %v, want db is closed", err)
 	}
 }
 

@@ -25,8 +25,8 @@ func TestOpenCreatesGenesisCell_FR007(t *testing.T) {
 	if genesisCell == nil {
 		t.Fatalf("genesis cell %q missing from byID", genesisID)
 	}
-	if genesisCell.Seq != 0 {
-		t.Fatalf("genesis seq = %d, want 0", genesisCell.Seq)
+	if store.posByID[genesisCell.ID] != 0 {
+		t.Fatalf("genesis position = %d, want 0", store.posByID[genesisCell.ID])
 	}
 	if genesisCell.Kind != genesisKind {
 		t.Fatalf("genesis kind = %q, want %q", genesisCell.Kind, genesisKind)
@@ -208,8 +208,8 @@ func TestOpenOptionsContractAndAppendCustomKind_FR011(t *testing.T) {
 	if appendedCell.ParentID != genesisID {
 		t.Fatalf("appended parent = %q, want genesis %q", appendedCell.ParentID, genesisID)
 	}
-	if appendedCell.Seq != 1 {
-		t.Fatalf("appended seq = %d, want 1", appendedCell.Seq)
+	if store.posByID[appendedCell.ID] != 1 {
+		t.Fatalf("appended position = %d, want 1", store.posByID[appendedCell.ID])
 	}
 	if string(appendedCell.Payload) != `{"hello":"world"}` {
 		t.Fatalf("appended payload = %q, want exact raw payload", string(appendedCell.Payload))
@@ -296,11 +296,11 @@ func TestAppendBatchChainsCells_FR009(t *testing.T) {
 	}
 	firstCell := store.byID[string(refs[0])]
 	secondCell := store.byID[string(refs[1])]
-	if firstCell.ParentID != genesisID || firstCell.Seq != 1 {
-		t.Fatalf("first cell parent/seq = %q/%d, want genesis/1", firstCell.ParentID, firstCell.Seq)
+	if firstCell.ParentID != genesisID || store.posByID[firstCell.ID] != 1 {
+		t.Fatalf("first cell parent/position = %q/%d, want genesis/1", firstCell.ParentID, store.posByID[firstCell.ID])
 	}
-	if secondCell.ParentID != string(refs[0]) || secondCell.Seq != 2 {
-		t.Fatalf("second cell parent/seq = %q/%d, want first/2", secondCell.ParentID, secondCell.Seq)
+	if secondCell.ParentID != string(refs[0]) || store.posByID[secondCell.ID] != 2 {
+		t.Fatalf("second cell parent/position = %q/%d, want first/2", secondCell.ParentID, store.posByID[secondCell.ID])
 	}
 	if store.leaf != string(refs[1]) || store.nextSeq != 3 {
 		t.Fatalf("store leaf/nextSeq = %q/%d, want second/3", store.leaf, store.nextSeq)

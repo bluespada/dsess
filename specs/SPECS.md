@@ -50,7 +50,7 @@ Directories are created when the first artifact of that kind lands. `prd/` and `
 
 - Whether a `codereviews/` directory belongs in the layout is undecided; it is adopted when the first code-review artifact lands, and recorded here then.
 
-## Glossary (updated 2026-12-10)
+## Glossary (updated 2026-12-11)
 
 - FR: functional requirement, in a PRD.
 - NFR: non-functional requirement, in a PRD.
@@ -63,11 +63,12 @@ Directories are created when the first artifact of that kind lands. `prd/` and `
 - cell: one immutable entry unit in a dsess store, written as one JSON object; cells form the tree.
 - ref: a cell's identity, by which other cells and callers name it.
 - leaf: the cell at the current position; new cells append as its children.
-- genesis cell: the seq 0 cell carrying a store's birth facts (format era, seal limits, payload limit, and the canonical contract set with name, version, field metadata, and hash).
+- genesis cell: the position 0 cell carrying a store's birth facts (format era, seal limits, payload limit, sequence mode, and the canonical contract set with name, version, field metadata, and hash). Its sequence string is `"0"` in numeric mode and its chained digest in hash mode, where its prev-hash link is the zero hash.
+- sequence mode: the per-store choice recorded in genesis between the BLAKE3 hash chain (default) and plain numeric decimal sequencing with no hashing.
 - contract: a declared kind shape (name, version, prototype-derived field metadata, optional verifier) supplied in open options and recorded in genesis.
 - kind: a registered cell type whose verifier decides whether a payload may be appended.
 - level: one segment JSONL file named by its own UUIDv7 level id, sequenced by manifest order.
 - fork: sealing the current segment and starting a new level at a source cell, carrying a snapshot or replacement contract set.
 - segment: a sealed JSONL file holding a contiguous range of cells, closed by a trailer line.
 - seal: closing the active segment; automatic at the configured cell/byte limits, or on demand.
-- Set / Get / Find: the store's three operations — write a key's JSON value, read its current value on the leaf path, and query cells by text, prefix, or kind.
+- Set / Get / Find / All: write a key's JSON value, read its current value on the leaf path, query cells by text, prefix, or kind, and return records in append order across branches and levels unless the leaf-path option is set.
