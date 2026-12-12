@@ -92,3 +92,30 @@ Recorded 2026-12-11 after three read-only sweep subagents audited production bui
 - Test portability fixes: the five read-only-directory seal tests now skip on Windows, where a read-only directory attribute does not block file creation. Both durable-open test helpers register a cleanup close so failure paths cannot leak handles over temp-directory removal on Windows. A stale SIGKILL message string was reworded, one raw test handle gained a deferred close, and the reopen benchmark iteration closes its DB through a per-iteration closure.
 - Documented platform caveats (README limits and PRD 007 assumptions): Windows directory sync is a no-op, so directory-entry durability after power loss relies on NTFS journal replay in a narrow store-creation window while synced file contents stay durable; only `ErrStoreIO` is stable for lock contention across platforms; and Windows `0600` modes do not enforce owner-only access because NTFS ACLs inherited from the parent directory govern readability.
 - Verification after fixes: `gofmt -l .` prints nothing, linux `go vet ./...` passes, `GOOS=windows go vet ./...` passes, and `GOOS=darwin go vet ./...` passes. Non-linux runtime behavior remains compile-verified only, as recorded in PRD 007.
+
+## PRD 008 inspect store addendum
+
+Recorded 2026-12-12 on host CheyTac, linux/amd64, go1.27.5-X:nodwarf5, after implementing PRD 008 (inspect store metadata):
+
+- Exported API count: 44 top-level declarations from `go doc -all .` (`Metadata`, `ContractMetadata`, `ManifestEdit`, and `InspectStore` added; PRD 008 NFR-001 supersedes the earlier 40 cap and AGENTS.md records the new cap in the same change).
+- Read-only inspection: `InspectStore` returns genesis format, seal limits, payload limit, hash mode, contract name/version/hash entries, and manifest edits in order. It takes no writer lock, works while a writer holds the store open, creates no files on a missing directory, leaves store files byte-identical, ignores a torn final manifest line, and matches `ErrKindGenesisMismatch` on a genuine format-3 store.
+- Verification: `gofmt -l .` prints nothing, linux `go vet ./...` passes, `GOOS=windows go vet ./...` passes, `go test -count=1 ./...` passes, and `go test -race -count=1 ./...` passes. Largest source file remains under the 600-line cap.
+
+## PRD 009 batch inspect addendum
+
+Recorded 2026-12-12 on host CheyTac, linux/amd64, go1.27.5-X:nodwarf5, after implementing PRD 009 (batch inspect):
+
+- Exported API count: 46 top-level declarations from `go doc -all .` (package-level `Inspect` and the `DB.Inspect` method added; PRD 009 NFR-001 supersedes the 44 cap from PRD 008).
+- Batch semantics: `Inspect` runs `InspectStore` across a bounded pool of 32 workers into index-aligned result slots, then calls the error handler once per failed index in input order. Inspection stays lock-free on every path, including batch inspection while a writer holds one of the listed stores open. The DB method delegates to the directory read for durable stores and answers genesis facts with no edits for in-memory stores.
+- Parallel measurement: a throwaway probe over 2000 small durable stores measured a sequential `InspectStore` loop at 601ms against 187ms for the parallel batch, about 3.2x faster with identical success counts. `BenchmarkInspectBatchStores_FR009` over 512 stores measured 48.4ms per batch operation at 3 iterations.
+- Mutation checks in a throwaway repo copy, each killed by the existing inspect tests: writing every success into result slot 0 fails the batch alignment test, reporting the first error for every handler call fails the sentinel assertions, removing the handler post-pass fails both handler tests, and making `InspectStore` take the writer lock fails both while-writer-open tests.
+- Verification: `gofmt -l .` prints nothing, linux `go vet ./...` passes, `GOOS=windows go vet ./...` passes, `go test -count=1 ./...` passes, and the race detector passes on the inspect tests and the full suite.
+
+## Inspect review fixes addendum
+
+Recorded 2026-12-12 after a read-only code review of the PRD 008 and 009 changes returned request-changes with one high-severity race, since fixed:
+
+- First-seal race: `InspectStore` (and `ValidateGenesisContracts`, which shares the path) could spuriously fail while a writer performed its first seal, falling back to a vanishing or empty active segment. `readGenesisPayload` now retries the active-segment fallback through a shared genesis-state read that also returns manifest edits, so inspection re-reads the manifest and lands on the sealed path once the seal edit appears. Pinned by a concurrent first-seal test spinning inspection during 25 seals. `InspectStore` now uses that single shared read instead of re-reading `CURRENT.json` and the manifest.
+- PRD 008 success criterion corrected: an existing empty directory returns `ErrStoreIO`, and only the empty dir string returns `ErrInvalidInput`. Tests now pin exact contract order, exact edit sequence with seal and fork fields, byte-identical files while a writer holds the store open, memory genesis contracts after a replacement fork, corrupt `CURRENT.json` and manifest lines, sealed format-3 inspection, duplicate-directory batches, and deep equality for method-vs-directory inspection and torn-tail edits.
+- Documentation: `Metadata` documents the limit fields, `DB.Inspect` documents nil handling, `InspectStore` states manifest seal facts return as recorded without trailer comparison, README no longer claims there is no read-only mode next to lock-free inspection, and the PRD 009 speedup criterion notes the ratio varies with cache state.
+- Verification after fixes: `gofmt -l .` prints nothing, linux `go vet ./...` passes, `GOOS=windows go vet ./...` passes, `go test -count=1 ./...` passes, inspect tests pass repeated runs under the race detector, and the full race suite passes.

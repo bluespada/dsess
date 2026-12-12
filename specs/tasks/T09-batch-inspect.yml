@@ -1,0 +1,45 @@
+- name: Batch Inspect and DB Inspect method
+  description: Add index-aligned batch inspection with a per-index error handler and an Inspect method on open DBs.
+  content: |
+    Satisfies: FR-001, FR-002, FR-003, FR-004, FR-005
+
+    Owns the package-level Inspect operation and the DB Inspect
+    method in inspect.go. Batch inspection runs InspectStore across
+    a bounded parallel worker pool into indexed result slots, then
+    calls the handler once per failure in input order.
+    The DB method delegates to InspectStore for durable DBs and
+    answers genesis facts from memory for in-memory DBs. Raises the
+    exported declaration cap from 44 to 46 in AGENTS.md in the same
+    change, per PRD 009 NFR-001.
+  status: complete
+  dependsOn: []
+  goals:
+    - Inspect over valid, missing, and empty dirs returns aligned results with zero values at failed indexes and ordered handler calls matching sentinel errors
+    - Inspect with a nil handler and with an empty slice behaves per FR-002 and FR-003
+    - DB Inspect matches InspectStore on a durable store, returns genesis facts with no edits on a memory store, and matches ErrDBClosed on closed and nil handles
+    - go test ./... passes, the race detector passes on the parallel batch path, and exported declaration count is at or under 46
+  authored:
+    - bluespada
+  createdAt: 2026-12-12T14:35:51Z
+  updatedAt: 2026-12-12T15:00:41Z
+
+- name: Batch inspect docs and audit
+  description: Document batch and method inspection and record the new cap in the audit.
+  content: |
+    Satisfies: FR-001, FR-004, NFR-001, NFR-002
+
+    Owns the README lock-free inspection bullet extension and the
+    AUDIT.md PRD 009 addendum recording the 46-declaration cap and
+    the index-aligned batch semantics.
+  status: complete
+  dependsOn:
+    - Batch Inspect and DB Inspect method
+  goals:
+    - README inspection bullet states batch Inspect alignment and per-index error handling
+    - go doc renders Inspect and DB Inspect with their contracts
+    - Exported declaration count from go doc is at or under 46 and no source file exceeds 600 lines
+    - gofmt -l . reports nothing, go vet ./... passes, go test ./... passes
+  authored:
+    - bluespada
+  createdAt: 2026-12-12T14:35:51Z
+  updatedAt: 2026-12-12T15:00:41Z

@@ -11,6 +11,7 @@ Dsess is a small embeddable Go library for keeping a history you can branch. It 
 - Exactly-once consume. A result cell settles its task cell once. Consume marks a record dead so callers can run deletion and compaction themselves.
 - Every record read. `All` returns cloned cells in append order across branches and levels by default. `AllOptions.LeafPathOnly` restricts the walk to leaf ancestors. `IncludeConsumed` includes dead cells, and `Prefix` filters key-value cells by key. `All` took the place of the old `Iter` read, which stopped at key-value cells on the leaf path.
 - Named errors. Failures match coarse sentinels in `failure.go` with `errors.Is`. Contract drift matches `ErrKindGenesisMismatch`.
+- Lock-free inspection. `InspectStore(dir)` returns genesis facts and manifest edits for a durable store without taking the writer lock or creating files. Session pickers and audit tools can describe stores while a writer holds one open. `Inspect(dirs, onError)` inspects a whole folder list in parallel into index-aligned `Metadata` results with a per-index error handler. An open DB answers the same shape through its own `Inspect` method.
 - Small API. A handful of calls, plain JSON everywhere, and only two pinned dependencies, BLAKE3 and UUIDv7.
 
 ## Getting started
@@ -58,7 +59,7 @@ Recorded numbers live in benchmarks/RESULTS.md. In the format v2 run, in-memory 
 
 ## Limits of this version
 
-- One writer process at a time per store, enforced cross-platform by the file lock; no read-only viewer mode.
+- One writer process at a time per store, enforced cross-platform by the file lock. There is no read-only open mode for records, although `InspectStore` reads metadata without the lock.
 - On Windows, `0600` file modes do not restrict other local users; NTFS ACLs inherited from the parent directory govern store readability.
 - One goroutine at a time. Serialize calls yourself, or keep each DB on a single goroutine. The concurrent-use example shows one way to do that.
 - Payloads are capped per cell at 16 MiB by default (`Options.MaxPayloadBytes`). The resolved limit is recorded in genesis, and reopening with a different limit fails. Stores in the previous genesis format are rejected. Create a new store instead.

@@ -1,0 +1,46 @@
+- name: Lock-free InspectStore metadata read
+  description: Add InspectStore returning genesis metadata and manifest edits without the writer lock.
+  content: |
+    Satisfies: FR-001, FR-002, FR-003, FR-004, FR-005
+
+    Owns inspect.go with the Metadata, ContractMetadata, and
+    ManifestEdit exported types and the InspectStore operation. The
+    operation reuses the existing genesis payload read and manifest
+    edit parsing, converts stored contracts to name/version/hash
+    entries and manifest edits to the exported edit shape, and
+    touches no writer-lock or store-creation path. Raises the
+    exported declaration cap from 40 to 44 in AGENTS.md in the same
+    change, per PRD 008 NFR-001.
+  status: complete
+  dependsOn: []
+  goals:
+    - InspectStore on a closed durable store returns format, limits, mode, contracts, and ordered seal/fork edits
+    - InspectStore succeeds while a writer holds the store open and leaves every store file byte-identical
+    - InspectStore on an empty dir string matches ErrInvalidInput; on an existing empty directory it matches ErrStoreIO and leaves the directory empty; a genuine format-3 store matches ErrKindGenesisMismatch
+    - A torn final manifest line is ignored, returning committed edits
+    - go test ./... passes and exported declaration count is at or under 44
+  authored:
+    - bluespada
+  createdAt: 2026-12-12T14:33:11Z
+  updatedAt: 2026-12-12T14:34:00Z
+
+- name: InspectStore docs and audit
+  description: Document InspectStore in the README and record the new cap in the audit.
+  content: |
+    Satisfies: FR-003, NFR-001, NFR-002
+
+    Owns the README feature note for lock-free inspection and the
+    AUDIT.md PRD 008 addendum recording the 44-declaration cap and
+    the read-only verification results.
+  status: complete
+  dependsOn:
+    - Lock-free InspectStore metadata read
+  goals:
+    - README states InspectStore reads metadata without the writer lock for session pickers and audits
+    - go doc renders Metadata, ContractMetadata, ManifestEdit, and InspectStore with their contracts
+    - Exported declaration count from go doc is at or under 44 and no source file exceeds 600 lines
+    - gofmt -l . reports nothing, go vet ./... passes, go test ./... passes
+  authored:
+    - bluespada
+  createdAt: 2026-12-12T14:33:11Z
+  updatedAt: 2026-12-12T14:34:00Z

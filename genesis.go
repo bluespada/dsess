@@ -9,6 +9,7 @@ import (
 	"io"
 	"os"
 	"path/filepath"
+	"runtime"
 	"sort"
 	"strings"
 )
@@ -161,25 +162,46 @@ func matchesStoredFields(left []storedField, right []storedField) bool {
 }
 
 func readGenesisPayload(dir string) (genesisPayload, error) {
+	payload, _, err := readGenesisState(dir)
+	return payload, err
+}
+
+func readGenesisState(dir string) (genesisPayload, []manifestEdit, error) {
+	var lastErr error
+	for attempt := 0; attempt < 4; attempt++ {
+		payload, edits, retryable, err := readGenesisPayloadOnce(dir)
+		if err == nil {
+			return payload, edits, nil
+		}
+		lastErr = err
+		if !retryable {
+			break
+		}
+		runtime.Gosched()
+	}
+	return genesisPayload{}, nil, lastErr
+}
+
+func readGenesisPayloadOnce(dir string) (genesisPayload, []manifestEdit, bool, error) {
 	pointerBytes, err := os.ReadFile(filepath.Join(dir, "CURRENT.json"))
 	if err != nil {
-		return genesisPayload{}, fmt.Errorf("%w: read CURRENT: %w", ErrStoreIO, err)
+		return genesisPayload{}, nil, false, fmt.Errorf("%w: read CURRENT: %w", ErrStoreIO, err)
 	}
 	var pointer currentPointer
 	if err := json.Unmarshal(pointerBytes, &pointer); err != nil {
-		return genesisPayload{}, fmt.Errorf("%w: parse CURRENT: %w", ErrCorruptStore, err)
+		return genesisPayload{}, nil, false, fmt.Errorf("%w: parse CURRENT: %w", ErrCorruptStore, err)
 	}
 	manifestName := filepath.Base(pointer.Manifest)
 	if manifestName == "." {
-		return genesisPayload{}, fmt.Errorf("%w: CURRENT names no manifest", ErrCorruptStore)
+		return genesisPayload{}, nil, false, fmt.Errorf("%w: CURRENT names no manifest", ErrCorruptStore)
 	}
 	manifestBytes, err := os.ReadFile(filepath.Join(dir, manifestName))
 	if err != nil {
-		return genesisPayload{}, fmt.Errorf("%w: read MANIFEST: %w", ErrStoreIO, err)
+		return genesisPayload{}, nil, false, fmt.Errorf("%w: read MANIFEST: %w", ErrStoreIO, err)
 	}
 	edits, _, err := parseManifestEdits(manifestBytes)
 	if err != nil {
-		return genesisPayload{}, err
+		return genesisPayload{}, nil, false, err
 	}
 	var firstSealEdit *manifestEdit
 	for index := range edits {
@@ -191,18 +213,20 @@ func readGenesisPayload(dir string) (genesisPayload, error) {
 	if firstSealEdit != nil {
 		genesisCell, err := readGenesisCellFromSealedSegment(dir, firstSealEdit.Segment)
 		if err != nil {
-			return genesisPayload{}, err
+			return genesisPayload{}, nil, false, err
 		}
 		if firstSealEdit.SeqLo != genesisCell.Seq {
-			return genesisPayload{}, fmt.Errorf("%w: first sealed segment %s starts at seq %q, want genesis seq %q", ErrCorruptStore, firstSealEdit.Segment, firstSealEdit.SeqLo, genesisCell.Seq)
+			return genesisPayload{}, nil, false, fmt.Errorf("%w: first sealed segment %s starts at seq %q, want genesis seq %q", ErrCorruptStore, firstSealEdit.Segment, firstSealEdit.SeqLo, genesisCell.Seq)
 		}
-		return extractGenesisPayload(genesisCell)
+		payload, err := extractGenesisPayload(genesisCell)
+		return payload, edits, false, err
 	}
 	genesisCell, err := readGenesisCellFromActiveSegment(dir)
 	if err != nil {
-		return genesisPayload{}, err
+		return genesisPayload{}, edits, true, err
 	}
-	return extractGenesisPayload(genesisCell)
+	payload, err := extractGenesisPayload(genesisCell)
+	return payload, edits, false, err
 }
 
 func readGenesisCellFromSealedSegment(dir string, segmentName string) (*Cell, error) {
